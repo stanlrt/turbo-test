@@ -20,9 +20,11 @@ function stageBinary(root,file,platform=process.platform,arch=process.arch) {
  if(platform!=='win32')fs.chmodSync(dest,0o755);
  return dest;
 }
+// The SQL functions that Node's SQLite has beyond the defaults of the bundled one.
+const SQLITE_FLAGS='-DSQLITE_ENABLE_MATH_FUNCTIONS -DSQLITE_ENABLE_GEOPOLY';
 function build(root,runner=spawnSync) {
  const result=runner('cargo',['build','--release','--locked','--bin','turbo-test','--message-format=json-render-diagnostics'],{
-  cwd:root,encoding:'utf8',stdio:['inherit','pipe','inherit'],maxBuffer:64*1024*1024,
+  cwd:root,env:{LIBSQLITE3_FLAGS:SQLITE_FLAGS,...process.env},encoding:'utf8',stdio:['inherit','pipe','inherit'],maxBuffer:64*1024*1024,
  });
  if(result.error)throw result.error;
  if(result.status!==0)throw Object.assign(new Error(`Cargo build failed (${result.status})`),{exitCode:result.status||1});

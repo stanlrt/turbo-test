@@ -311,6 +311,11 @@ Passing Jest hooks does not prove Vitest config or fixture behavior.
 Its `Worker` constructor remains unsupported. Node ports stay separate from the
 browser `MessageChannel`/`MessagePort` installed by turbo-dom.
 
+`node:sqlite` has `DatabaseSync` and `StatementSync` as in Node 22, over a bundled SQLite, and only
+under the `node:` scheme. What newer versions do differently needs `--node-features`: 24 binds
+booleans and `ArrayBuffer`, opens databases defensive, and has the options of `prepare()` and
+`StatementSync.close()`; 26 also binds `undefined`. Custom functions, aggregates, sessions, backups
+and extension loading are not supported.
 
 The public filesystem surface remains a subset: `fs.readlinkSync` is not currently
 exposed. A native readlink helper used internally by copies does not establish support

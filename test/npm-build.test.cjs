@@ -35,6 +35,8 @@ test('successful build stages Cargo metadata output from a custom target',t=>{
  const root=fixture(t),file=path.join(root,'custom','fresh');fs.mkdirSync(path.dirname(file));fs.writeFileSync(file,'new');
  const dest=build(root,(command,args,options)=>{
   assert.equal(command,'cargo');assert(args.includes('--locked'));assert(args.includes('--message-format=json-render-diagnostics'));assert.equal(options.cwd,root);
+  for(const name of Object.keys(process.env))assert(name in options.env);
+  assert.match(options.env.LIBSQLITE3_FLAGS,/MATH_FUNCTIONS/);
   return {status:0,stdout:metadata(file)};
  });
  assert.equal(fs.readFileSync(dest,'utf8'),'new');

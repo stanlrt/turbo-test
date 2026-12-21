@@ -12191,6 +12191,7 @@ fn reset_backend_transports() {
     crate::http_compat::reset();
     crate::async_process::reset();
     crate::tcp_compat::reset();
+    crate::node_sqlite::reset();
 }
 
 fn install_unhandled_frame_natives(scope: &mut v8::PinScope, global: v8::Local<v8::Object>) {
@@ -12259,6 +12260,12 @@ fn install_backend_natives(scope: &mut v8::PinScope, global: v8::Local<v8::Objec
     bind_fn(
         scope,
         global,
+        "__ttSqlite",
+        crate::node_sqlite_native::native_sqlite,
+    );
+    bind_fn(
+        scope,
+        global,
         "__ttVmCreate",
         crate::vm_compat::native_create_context,
     );
@@ -12315,18 +12322,22 @@ fn install_backend_natives(scope: &mut v8::PinScope, global: v8::Local<v8::Objec
     );
 }
 
-/// Stack / CI / snapshot-update / name-pattern globals for the runtime, from the CLI's env.
-fn install_runtime_flags(scope: &mut v8::PinScope) {
-    // `--node-features 22|24|26` / `TURBO_NODE_FEATURES` / config `test.nodeFeatures`
-    // (turbo-test#453): which Node version's behaviour baseline-vs-opt-in gates read. 22 (LTS,
-    // what the four Flux apps run on) is the baseline and default. Installed here (not at
-    // snapshot time) so the flag is live per run — a cached snapshot ships no stale value.
-    let node_features = match std::env::var("TURBO_NODE_FEATURES").as_deref() {
-        Ok("22") => 22,
+/// `--node-features 22|24|26` / `TURBO_NODE_FEATURES` / config `test.nodeFeatures`
+/// (turbo-test#453): which Node version's behaviour baseline-vs-opt-in gates read. 22 (LTS,
+/// what the four Flux apps run on) is the baseline and default.
+pub(crate) fn node_features() -> u32 {
+    match std::env::var("TURBO_NODE_FEATURES").as_deref() {
         Ok("24") => 24,
         Ok("26") => 26,
         _ => 22,
-    };
+    }
+}
+
+/// Stack / CI / snapshot-update / name-pattern globals for the runtime, from the CLI's env.
+fn install_runtime_flags(scope: &mut v8::PinScope) {
+    // Installed here (not at snapshot time) so the flag is live per run — a cached snapshot ships
+    // no stale value.
+    let node_features = node_features();
     compile_and_run(
         scope,
         &format!("globalThis.__ttNodeFeatures={node_features};"),
@@ -13109,8 +13120,15 @@ const NODE_BUILTINS: &[&str] = &[
     "process", "async_hooks", "worker_threads", "vm", "inspector",
 ];
 
+/// Builtins that exist only under the `node:` scheme: `require('sqlite')` is a package lookup,
+/// as in Node. Each has an entry in `__nodeBuiltins` like the others.
+const NODE_SCHEME_ONLY_BUILTINS: &[&str] = &["sqlite"];
+
 fn is_node_builtin(spec: &str) -> bool {
-    NODE_BUILTINS.contains(&spec.strip_prefix("node:").unwrap_or(spec))
+    match spec.strip_prefix("node:") {
+        Some(name) => NODE_BUILTINS.contains(&name) || NODE_SCHEME_ONLY_BUILTINS.contains(&name),
+        None => NODE_BUILTINS.contains(&spec),
+    }
 }
 
 /// Register a node builtin as a synthetic module sourced from globalThis.__nodeBuiltins[name].
@@ -14295,6 +14313,8 @@ fn run_test_file_reused(entry_abs: &Path, plan: &EntryPlan) -> Result<TestReport
             recycle,
         )
     });
+    // A database a file left open must not hold its locks into the worker's next file.
+    crate::node_sqlite::reset();
     if recycle {
         let cleanup = finish_worker();
         return outcome.and_then(|report| cleanup.map(|()| report));

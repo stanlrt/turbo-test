@@ -19,6 +19,8 @@ env:
   npm_config_fetch_retries: '5'
   npm_config_fetch_retry_mintimeout: '1000'
   npm_config_fetch_retry_maxtimeout: '10000'
+  # The SQL functions that Node's SQLite has beyond the defaults of the bundled one.
+  LIBSQLITE3_FLAGS: "-DSQLITE_ENABLE_MATH_FUNCTIONS -DSQLITE_ENABLE_GEOPOLY"
 
 jobs:
   # ---- Build the native CLI binary across platforms (parity with turbo-dom's matrix) ----

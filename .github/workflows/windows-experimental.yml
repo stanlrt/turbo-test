@@ -21,6 +21,9 @@ concurrency:
   group: windows-experimental-${{ github.event.pull_request.number || github.ref }}-${{ inputs.review_coverage && 'coverage' || 'windows' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  LIBSQLITE3_FLAGS: "-DSQLITE_ENABLE_MATH_FUNCTIONS -DSQLITE_ENABLE_GEOPOLY"
+
 jobs:
   windows-test:
     name: Windows build and tests (nonblocking)

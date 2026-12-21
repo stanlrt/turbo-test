@@ -24,6 +24,13 @@ The final pin has a [successful build-only receipt](evidence/final-dom-0.8.11-bu
 from the ordinary source-owned release target with two jobs. It retains exact
 archive/SDK/binary hashes; earlier test and coverage receipts keep their own graph.
 
+The SQLite of `node:sqlite` has the math functions and `geopoly`, as in Node, when this is set. CI and
+`npm run build` set it; another build needs it, and a unit test fails without:
+
+```sh
+export LIBSQLITE3_FLAGS="-DSQLITE_ENABLE_MATH_FUNCTIONS -DSQLITE_ENABLE_GEOPOLY"
+```
+
 For feature development, run `npm run plugin-fixtures:install -- --all` after
 `npm ci`; each isolated fixture uses its committed lock. This does not install
 these optional packages into the root manifest. Detailed feature guides list
