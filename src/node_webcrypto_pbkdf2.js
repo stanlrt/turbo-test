@@ -27,7 +27,7 @@ function __subtlePbkdf2Uint32(value, name) {
 function __subtlePbkdf2Params(algorithm, length) {
   const name = __subtleAlgoName(algorithm.hash);
   const hash = __subtleHmacHashes[name];
-  if (!hash) throw new DOMException('Unsupported PBKDF2 hash: ' + name, 'NotSupportedError');
+  if (!hash) throw new DOMException('Unsupported PBKDF2 hash: ' + __shownText(name), 'NotSupportedError');
   const salt = __subtleBytes(algorithm.salt);
   const iterations = __subtlePbkdf2Uint32(algorithm.iterations, 'iterations');
   if (iterations === 0) throw new DOMException('iterations cannot be zero', 'OperationError');

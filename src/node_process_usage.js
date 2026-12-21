@@ -8,11 +8,24 @@ function __usageNative(name, api) {
   const error = new Error(`process.${api} is not supported by turbo-test on this platform`);
   throw Object.assign(error, { code: 'ERR_FEATURE_UNAVAILABLE_ON_PLATFORM' });
 }
-function __usageReceived(value) {
-  if (value === null || value === undefined) return ` Received ${value}`;
-  if (typeof value === 'object') return ' Received an instance of ' + ((value.constructor && value.constructor.name) || 'Object');
-  const shown = typeof value === 'string' ? `'${value}'` : String(value);
-  return ` Received type ${typeof value} (${shown})`;
+// A caller's text as an error message shows it: its first 25 characters, when it has more than 28.
+function __shownText(text) {
+  if (typeof text !== 'string') return __shownValue(text);
+  return text.length > 28 ? text.slice(0, 25) + '...' : text;
+}
+function __usageReceived(value) { return ' Received ' + __bufferReceived(value); }
+// What an ERR_INVALID_ARG_VALUE shows of a value: like Node's inspect, but a long text shortened, and of
+// an object its kind and not its contents or what it says of itself (the value may be a key).
+function __shownObject(value) {
+  if (Array.isArray(value)) return value.length ? '[Array]' : '[]';
+  const empty = Reflect.ownKeys(value).length === 0, prototype = Object.getPrototypeOf(value);
+  if (prototype === null) return '[Object: null prototype]' + (empty ? ' {}' : '');
+  if (prototype !== Object.prototype) return __bufferReceived(value);
+  return empty ? '{}' : '[Object]';
+}
+function __shownValue(value) {
+  if (typeof value === 'object' && value !== null) return __shownObject(value);
+  return __util.inspect(typeof value === 'string' ? __shownText(value) : value, { depth: -1 });
 }
 function __usageTypeError(name, kind, type, value) {
   const message = `The "${name}" ${kind} must be of type ${type}.` + __usageReceived(value);

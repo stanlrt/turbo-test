@@ -24,7 +24,7 @@ function __aesCheckArgs(algorithm, key, iv) {
 }
 function __aesTagLength(value) {
   if (value === undefined) return undefined;
-  if (!Number.isInteger(value)) throw __aesError(`The property 'options.authTagLength' is invalid. Received ${__util.inspect(value)}`, 'ERR_INVALID_ARG_VALUE', TypeError);
+  if (!Number.isInteger(value)) throw __aesError(`The property 'options.authTagLength' is invalid. Received ${__shownValue(value)}`, 'ERR_INVALID_ARG_VALUE', TypeError);
   if (value === 4 || value === 8) throw __aesError('AES-GCM authentication tags of 4 or 8 bytes are not supported by turbo-test', 'ERR_CRYPTO_INVALID_AUTH_TAG', RangeError);
   if (value < 12 || value > 16) throw __aesError(`Invalid authentication tag length: ${value}`, 'ERR_CRYPTO_INVALID_AUTH_TAG', TypeError);
   return value;
@@ -39,7 +39,7 @@ function __aesMaterial(key, iv) {
 }
 function __aesCreateState(algorithm, key, iv, options, decrypt) {
   __aesCheckArgs(algorithm, key, iv);
-  if (algorithm.toLowerCase() !== 'aes-256-gcm') throw __aesError('Unsupported cipher: ' + algorithm, 'ERR_CRYPTO_UNKNOWN_CIPHER');
+  if (algorithm.toLowerCase() !== 'aes-256-gcm') throw __aesError('Unsupported cipher: ' + __shownText(algorithm), 'ERR_CRYPTO_UNKNOWN_CIPHER');
   options = options || {};
   const { material, nonce } = __aesMaterial(key, iv);
   const tagLength = __aesTagLength(options.authTagLength);
@@ -50,9 +50,13 @@ function __aesCreateState(algorithm, key, iv, options, decrypt) {
 function __aesNative(state, decrypt, data, tagLength) {
   return Buffer.from(globalThis.__ttAesGcm(decrypt, state.key, state.iv, data, Buffer.concat(state.aad), tagLength));
 }
+function __aesDecoder(encoding) {
+  if (!Buffer.isEncoding(encoding)) throw __aesError('Unknown encoding: ' + __shownText(encoding), 'ERR_UNKNOWN_ENCODING', TypeError);
+  return new __StringDecoder(encoding);
+}
 function __aesOutput(state, bytes, encoding, final) {
   if (!encoding || encoding === 'buffer') return Buffer.from(bytes);
-  const decoder = new __StringDecoder(encoding);
+  const decoder = __aesDecoder(encoding);
   if (state.decoder && state.decoder.encoding !== decoder.encoding) throw __aesError('Cannot change encoding', 'ERR_CRYPTO_INVALID_STATE');
   state.decoder = state.decoder || decoder;
   return final ? state.decoder.end(bytes) : state.decoder.write(bytes);

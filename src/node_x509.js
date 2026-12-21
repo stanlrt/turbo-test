@@ -9,7 +9,7 @@ function __x509Der(input) {
   const bytes = __x509Input(input);
   if (bytes[0] === 0x30) return bytes;
   const text = new TextDecoder().decode(bytes);
-  const match = /^\s*-----BEGIN CERTIFICATE-----\s+([A-Za-z0-9+/=\s]+)-----END CERTIFICATE-----/.exec(text);
+  const match = /^\s*-----BEGIN CERTIFICATE-----(\s[A-Za-z0-9+/=\s]+)-----END CERTIFICATE-----/.exec(text);
   return match ? Buffer.from(match[1].replace(/\s/g, ''), 'base64') : bytes;
 }
 function __x509Pem(der) {

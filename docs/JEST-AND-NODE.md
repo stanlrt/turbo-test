@@ -136,6 +136,18 @@ Callback-form `crypto.generateKeyPair` and `crypto.pbkdf2` expose the same suppo
 algorithms and work limits. Successful callbacks run asynchronously through real jobs,
 including under fake timers; `util.promisify(generateKeyPair)` returns both keys.
 Computation still uses the synchronous native backend, rather than a Node worker pool.
+
+The key functions of `node:crypto` know RSA, the curve P-256, Ed25519 and X25519: `generateKeyPair`,
+`createPrivateKey`, `createPublicKey`, `KeyObject.export` and `equals`, `sign`, `verify` and `diffieHellman`.
+Ed25519 and X25519 keys are read and written as PEM, DER (`pkcs8`, also version 2, and `spki`) and JWK.
+`sign` and `verify` take a callback, a `null` digest for Ed25519, and `dsaEncoding` for ECDSA. Errors have
+Node's codes; a long text in a message is shortened, and of an object only its kind is shown.
+`--node-features 24` adds what Node 24 does: the callback of `diffieHellman` and encoded keys as its
+arguments. It also refuses a JWK whose public key does not fit
+its private one, and signatures with points of small order. Without it `diffieHellman` throws when it gets
+a callback, which Node 22 would never call. Not supported: the `context` of an
+Ed25519 signature, other curves, JWK for EC and RSA keys, SEC1 and
+PKCS#1, Ed448, X448, DSA and ML keys, and the raw key formats.
 WebCrypto `getRandomValues` accepts integer typed arrays, uses OS entropy, and
 enforces its 65,536-byte quota. In DOM environments, WebCrypto also supports
 `SubtleCrypto` operations including key import, signing, verification and AES-GCM.

@@ -2944,7 +2944,7 @@ function __createHash(algorithm) {
   if (typeof algorithm !== 'string') throw Object.assign(new TypeError('The algorithm argument must be a string'), { code: 'ERR_INVALID_ARG_TYPE' });
   const name = algorithm.toLowerCase();
   const hash = Object.hasOwn(__nodeHashAlgorithms, name) ? __nodeHashAlgorithms[name] : null;
-  if (!hash) throw new Error(`Digest method not supported: ${algorithm}`);
+  if (!hash) throw new Error(`Digest method not supported: ${__shownText(algorithm)}`);
   const chunks = [];
   let finalized = false;
   const check = () => { if (finalized) throw __hashError('Digest already called', 'ERR_CRYPTO_HASH_FINALIZED'); };
@@ -2979,7 +2979,7 @@ function __subtleHmacHash(algorithm) {
   const name = (typeof hash === 'string' ? hash : hash && hash.name || '').toUpperCase();
   const mapped = __subtleHmacHashes[name];
   if (mapped) return mapped;
-  throw new DOMException(`Unsupported HMAC hash: ${name || hash}`, 'NotSupportedError');
+  throw new DOMException(`Unsupported HMAC hash: ${__shownText(name || hash)}`, 'NotSupportedError');
 }
 function __subtleSecret(algorithm, extractable, usages, material) {
   const key = { type: 'secret', extractable: !!extractable, algorithm, usages: Array.from(usages || []) };
@@ -3054,22 +3054,22 @@ const __subtleCrypto = {
     const bytes = __subtleBytes(data);
     if (name === 'SHA-256') return __subtleCryptoBufferOf(globalThis.__ttSha256(bytes));
     if (name === 'SHA-1') return __subtleCryptoBufferOf(globalThis.__ttSha1(bytes));
-    throw new DOMException(`Unrecognized algorithm name: ${name}`, 'NotSupportedError');
+    throw new DOMException(`Unrecognized algorithm name: ${__shownText(name)}`, 'NotSupportedError');
   },
   async importKey(format, keyData, algorithm, extractable, usages) {
-    if (format !== 'raw') throw new DOMException(`Unsupported key format: ${format}`, 'NotSupportedError');
+    if (format !== 'raw') throw new DOMException(`Unsupported key format: ${__shownText(format)}`, 'NotSupportedError');
     const bytes = __subtleBytes(keyData);
     const name = __subtleAlgoName(algorithm);
     if (name === 'HMAC') return __subtleHmacKey(bytes, __subtleHmacHash(algorithm), extractable, usages);
     if (name === 'AES-GCM') return __subtleAesKey(bytes, extractable, usages);
     if (name === 'PBKDF2') return __subtlePbkdf2Key(bytes, extractable, usages);
-    throw new DOMException(`Unsupported import algorithm: ${name}`, 'NotSupportedError');
+    throw new DOMException(`Unsupported import algorithm: ${__shownText(name)}`, 'NotSupportedError');
   },
   async generateKey(algorithm, extractable, usages) {
     const name = __subtleAlgoName(algorithm);
     if (name === 'HMAC') return __subtleGenerateHmac(algorithm, extractable, usages);
     if (name === 'AES-GCM') return __subtleGenerateAes(algorithm, extractable, usages);
-    throw new DOMException(`Unsupported key generation algorithm: ${name}`, 'NotSupportedError');
+    throw new DOMException(`Unsupported key generation algorithm: ${__shownText(name)}`, 'NotSupportedError');
   },
   deriveBits: __subtlePbkdf2Bits,
   async sign(algorithm, key, data) {

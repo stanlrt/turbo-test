@@ -1,5 +1,6 @@
 // Backend-only source. This text is never compiled into a DOM runtime.
 /* __TT_NODE_KEYS__ */
+/* __TT_NODE_KEYS_OKP__ */
 /* __TT_NODE_AES__ */
 /* __TT_NODE_X509__ */
 /* __TT_NODE_CRYPTO_KDF__ */
@@ -14,7 +15,7 @@ __crypto.constants = {
   };
 Object.assign(__constants, __crypto.constants);
 function __cryptoCheckCallback(callback) {
-  if (typeof callback !== 'function') throw Object.assign(new TypeError('The "callback" argument must be of type function'), { code: 'ERR_INVALID_ARG_TYPE' });
+  if (typeof callback !== 'function') throw __usageTypeError('callback', 'argument', 'function', callback);
 }
 function __cryptoComplete(callback, values) {
   (globalThis.__ttRealNextTick || __realJobs.nextTick)(() => callback(...values));
