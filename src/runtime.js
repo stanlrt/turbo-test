@@ -5444,8 +5444,11 @@ const __snapSerializers = [];
 // file's default export, checked, then added in order (a file once per worker)
 const __snapSerializerFiles = new Set();
 globalThis.__ttLoadSnapshotSerializers = (files) => {
-  const loaded = files.filter((file) => !__snapSerializerFiles.has(file)).map((file) => {
-    const mo = globalThis.__ttToESM(globalThis.__ttImportActual('/', file));
+  const wanted = files.filter((file) => !__snapSerializerFiles.has(file));
+  globalThis.__ttAddSnapshotSerializers(wanted.map((file) => [file, globalThis.__ttToESM(globalThis.__ttImportActual('/', file))]));
+};
+globalThis.__ttAddSnapshotSerializers = (modules) => {
+  const loaded = modules.map(([file, mo]) => {
     if (!mo || typeof mo.default !== 'object' || mo.default === null) throw new Error(`invalid snapshot serializer file ${file}. Must export a default object`);
     const config = mo.default;
     if (typeof config.test !== 'function' || (typeof config.serialize !== 'function' && typeof config.print !== 'function')) throw new TypeError(`invalid snapshot serializer in ${file}. Must have a 'test' method along with either a 'serialize' or 'print' method.`);

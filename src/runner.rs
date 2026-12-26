@@ -2434,6 +2434,11 @@ fn parse_setup_files_array(s: &str, d: &Path) -> Vec<PathBuf> {
 /// resolved against its directory (vitest resolves them against the root), memoized by the
 /// test file's directory as the setup files are.
 fn vitest_snapshot_serializers(entry: &Path) -> Vec<PathBuf> {
+    if let Some(project) = crate::resolved_config::project_for(entry) {
+        let files = project.raw["snapshotSerializers"].as_array();
+        let files = files.into_iter().flatten().filter_map(|file| file.as_str());
+        return files.map(PathBuf::from).collect();
+    }
     // (a test file's path always has a directory)
     let dir = entry.parent().unwrap_or(entry);
     thread_local! {
@@ -2982,6 +2987,9 @@ fn config_string_list(s: &str, key: &str) -> Vec<String> {
 /// Add the config's snapshot serializers (`__ttLoadSnapshotSerializers` in runtime.js): a file
 /// whose module has no default object, or whose default cannot print, fails with vitest's error.
 fn load_snapshot_serializers(scope: &mut v8::PinScope, files: &[PathBuf]) -> Result<(), String> {
+    if files.is_empty() {
+        return Ok(());
+    }
     let list: Vec<String> = files.iter().map(|f| f.display().to_string()).collect();
     let js = format!(
         "globalThis.__ttLoadSnapshotSerializers({})",
@@ -16786,12 +16794,13 @@ fn run_vite_file(
         .map(|f| f.to_string_lossy().into_owned())
         .collect();
     let call = format!(
-        "globalThis.__viteRunner.runFile({}, {}, {}, {}, {})",
+        "globalThis.__viteRunner.runFile({}, {}, {}, {}, {}, {})",
         json_string(&entry_abs.to_string_lossy()),
         json_string(&project.name),
         json_string(vite_environment),
         serde_json::to_string(&setup).unwrap(),
-        project.raw["defines"]
+        project.raw["defines"],
+        project.raw["snapshotSerializers"]
     );
     let t_setup = crate::perf_profile::start();
     eval_vite_promise(scope, global, &call)?;
@@ -16818,11 +16827,12 @@ fn run_vite_reused_file(
             .map(|f| f.to_string_lossy().into_owned())
             .collect();
         let setup_call = format!(
-            "globalThis.__viteRunner.runSetup({}, {}, {}, {})",
+            "globalThis.__viteRunner.runSetup({}, {}, {}, {}, {})",
             json_string(&project.name),
             json_string(vite_environment),
             serde_json::to_string(&setup).unwrap(),
-            project.raw["defines"]
+            project.raw["defines"],
+            project.raw["snapshotSerializers"]
         );
         let t_setup = crate::perf_profile::start();
         let setup_err = eval_vite_promise(scope, global, &setup_call).err();
@@ -16917,11 +16927,7 @@ fn run_setup_and_serializers(
     for sf in plan.setup_files {
         run_setup_file(scope, sf, plan.externals, plan.mock_targets)?;
     }
-    let serializers = vitest_snapshot_serializers(entry_abs);
-    if !serializers.is_empty() {
-        load_snapshot_serializers(scope, &serializers)?;
-    }
-    Ok(())
+    load_snapshot_serializers(scope, &vitest_snapshot_serializers(entry_abs))
 }
 
 /// What a test file runs with besides its entry: setup files, the bundle's externalized mock
@@ -16971,11 +16977,14 @@ fn prepare_reused_context(
 
 /// Reuse path: run the worker's setup files once (first file) and snapshot the hook / config
 /// baseline and the setup-registered mocks.
-fn run_setup_files_once(scope: &mut v8::PinScope, plan: &EntryPlan) {
+fn run_setup_files_once(scope: &mut v8::PinScope, plan: &EntryPlan, entry_abs: &Path) {
     let setup_err = run_jest_early_setup(scope, plan).err().or_else(|| {
         plan.setup_files
             .iter()
             .find_map(|sf| run_setup_file(scope, sf, plan.externals, plan.mock_targets).err())
+    });
+    let setup_err = setup_err.or_else(|| {
+        load_snapshot_serializers(scope, &vitest_snapshot_serializers(entry_abs)).err()
     });
     REUSE_SETUP_ERROR.with(|e| *e.borrow_mut() = setup_err);
     SETUP_MOCKS.with(|s| {
@@ -17034,7 +17043,7 @@ fn run_reused_file(
     // matchers and mocks persist across files. After the first run we snapshot the hook
     // baseline (restored each file) and the setup-registered mock paths (kept on reset).
     if first_file {
-        run_setup_files_once(scope, plan);
+        run_setup_files_once(scope, plan, entry_abs);
     }
     // a setup file that threw (on this worker's first file) fails every file after it too
     if let Some(e) = REUSE_SETUP_ERROR.with(|e| e.borrow().clone()) {

@@ -268,3 +268,36 @@ fn a_retry_with_a_delay_or_a_condition_stops_the_run() {
         }
     }
 }
+
+#[test]
+fn snapshot_serializers_of_the_config_are_those_of_its_project() {
+    let tests = "import { expect, it } from 'vitest'
+it('a', () => { expect({ size: 1 }).toMatchInlineSnapshot('SIZE 1') })
+";
+    let serializer = "import { label } from './label'
+export default { test: (value) => value?.size, serialize: (value) => `${label} ${value.size}` }
+";
+    let label = "export const label: string = 'SIZE'\n";
+    let options = "snapshotSerializers: ['./size.ts']";
+    let files = [
+        ("one.test.ts", tests),
+        ("two.test.ts", tests),
+        ("size.ts", serializer),
+        ("label.ts", label),
+    ];
+    let config = format!("export default {{ test: {{ {options} }} }}\n");
+    let p = project("serializers", &config, &files);
+    for mode in MODES {
+        for env in [&[][..], &[("TURBO_REUSE_ISOLATE", "1")]] {
+            assert_eq!(outcome(&p, mode, &[], env).0, 0, "{mode} {env:?}");
+        }
+    }
+    let p = project("serializers-projects", &two_projects(options), &files);
+    let expected = ["one.test.ts: a=passed", "two.test.ts: a=failed"];
+    for mode in VITE_MODES {
+        for env in [&[][..], &[("TURBO_REUSE_ISOLATE", "1")]] {
+            let all = outcome(&p, mode, &["--jobs", "1"], env);
+            assert_eq!(all.1, expected, "{mode} {env:?}");
+        }
+    }
+}

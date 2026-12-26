@@ -529,16 +529,25 @@ const __viteRunner = ((Promise) => { // (a test can replace the global one)
     if (defines) applyDefines(defines);
   }
 
+  // As in Vitest, before the setup files, which can add more.
+  async function addSerializers(files) {
+    const modules = [];
+    for (const file of files ?? []) modules.push([file, await runImport(file, undefined, [])]);
+    globalThis.__ttAddSnapshotSerializers(modules);
+  }
+
   // Run one test file: its setup files, then the file itself, each through the module runner.
-  async function runFile(entry, project, env, setupFiles, defines) {
+  async function runFile(entry, project, env, setupFiles, defines, serializers) {
     prepareRunner(project, env, entry, defines);
+    await addSerializers(serializers);
     for (const file of setupFiles) await runImport(file, undefined, []);
     await runImport(entry, undefined, []);
   }
 
   // Reused isolate: setup files run once per worker; each test file runs against the kept cache.
-  async function runSetup(project, env, setupFiles, defines) {
+  async function runSetup(project, env, setupFiles, defines, serializers) {
     prepareRunner(project, env, '', defines);
+    await addSerializers(serializers);
     for (const file of setupFiles) await runImport(file, undefined, []);
     setupMocks = new Map(mocks);
   }
