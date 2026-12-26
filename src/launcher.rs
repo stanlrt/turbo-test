@@ -22,10 +22,8 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::config_text::{DEFAULT_EXCLUDE, DEFAULT_INCLUDE};
 use crate::glob_pattern::matches as glob_matches;
-
-/// vitest's default `test.exclude` (what applies when a config does not set one).
-const DEFAULT_EXCLUDE_GLOBS: [&str; 2] = ["**/node_modules/**", "**/.git/**"];
 
 /// The config files vitest 4 resolves, in its order (`configFiles` in vitest's constants:
 /// `vitest.config` then `vite.config`, each with `.ts .mts .cts .js .mjs .cjs`). Every config
@@ -183,6 +181,18 @@ struct Config {
     source: Option<PathBuf>,
 }
 
+impl Config {
+    /// The text for the readers that look for an option of `test` by its name.
+    fn settings(&self) -> std::sync::Arc<str> {
+        let source = self.source.as_deref();
+        let vitest = source.filter(|path| forced_jest_default(path, &self.text).is_none());
+        vitest.map_or_else(
+            || self.text.as_str().into(),
+            |path| crate::config_text::settings(&self.text, path),
+        )
+    }
+}
+
 /// Locate a vitest/vite config: with `forced` (a `-c/--config` path) use that exact file (its dir
 /// is the root); otherwise walk up from `start_dir`. Mirrors cli.js `findConfig`.
 fn find_config(start_dir: &Path, forced: Option<&Path>) -> Option<Config> {
@@ -228,42 +238,27 @@ fn config_in_dir(dir: &Path) -> ConfigScan {
 
 /// Test-level include/exclude globs + their root, from a discovered config (`None` without a
 /// config). Either list is `None` when the config does not set it: vitest's default applies
-/// ([`DEFAULT_INCLUDE`] / [`DEFAULT_EXCLUDE`]). The FIRST `include`/`exclude` arrays in the file
-/// are the test-level ones (they precede any `coverage.*` block in the config object).
+/// ([`DEFAULT_INCLUDE`] / [`DEFAULT_EXCLUDE`]).
 struct Patterns {
     root: PathBuf,
     include: Option<Vec<String>>,
     exclude: Option<Vec<String>>,
+    /// What the run says at its end.
+    note: Option<String>,
 }
 
-/// vitest's default `test.include` (what [`is_test_file`] matches) and `test.exclude` (what
-/// [`DEFAULT_EXCLUDE_GLOBS`] lists), as its "No test files found" message prints them.
-const DEFAULT_INCLUDE: &str = "**/*.{test,spec}.?(c|m)[jt]s?(x)";
-const DEFAULT_EXCLUDE: &str = "**/node_modules/**, **/.git/**";
-
-fn vitest_patterns(start_dir: &Path, forced: Option<&Path>) -> Option<Patterns> {
-    let cfg = find_config(start_dir, forced)?;
-    // Scan include/exclude in the TEST config only — truncate before the coverage block. Otherwise
-    // a project with no `test.exclude` but a `coverage.exclude` whose first entry is the test glob
-    // (e.g. `**/*.test.{ts,tsx}`, common in vitest coverage configs) has that picked up as the test
-    // exclude → every test file is excluded → "no test files found". test.* precedes coverage.* in
-    // the config object, so the prefix before `coverage:` holds the real test patterns.
-    let scan_text = match find_coverage_block(&cfg.text) {
-        Some(ci) => &cfg.text[..ci],
-        None => cfg.text.as_str(),
+fn vitest_patterns(start_dir: &Path, forced: Option<&Path>) -> Result<Option<Patterns>, String> {
+    let Some(config) = find_config(start_dir, forced) else {
+        return Ok(None);
     };
-    // (the patterns of `typecheck` are of other files too)
-    let scan_text = match find_block(scan_text, "typecheck") {
-        Some(at) => format!("{}{}", &scan_text[..at], after_block(&scan_text[at..])),
-        None => scan_text.to_string(),
-    };
-    let include = scan_string_array(&scan_text, "include");
-    let exclude = scan_string_array(&scan_text, "exclude");
-    Some(Patterns {
-        root: cfg.dir,
-        include,
-        exclude,
-    })
+    let path = config.source.as_deref().unwrap_or(Path::new(""));
+    let globs = crate::config_text::globs(&config.text, path)?;
+    Ok(Some(Patterns {
+        root: config.dir,
+        include: globs.include,
+        exclude: globs.exclude,
+        note: globs.note,
+    }))
 }
 
 /// Whether config text sets `key: true` (`key\s*:\s*true`, the first `key:` wins).
@@ -314,7 +309,7 @@ fn config_environment(text: &str) -> Option<String> {
 fn project_environment(cwd: &Path, forced: Option<&Path>) -> Option<String> {
     if let Some(path) = forced {
         let config = find_config(cwd, Some(path))?;
-        return config_environment(&config.text)
+        return config_environment(&config.settings())
             .or_else(|| jest_environment_value(&config.text))
             .or_else(|| forced_jest_default(path, &config.text));
     }
@@ -322,7 +317,7 @@ fn project_environment(cwd: &Path, forced: Option<&Path>) -> Option<String> {
 }
 fn directory_environment(directory: &Path) -> Option<Option<String>> {
     match config_in_dir(directory) {
-        ConfigScan::Found(config) => Some(config_environment(&config.text)),
+        ConfigScan::Found(config) => Some(config_environment(&config.settings())),
         ConfigScan::Unreadable => Some(None),
         ConfigScan::Missing => jest_config_text_in(directory)
             .map(|text| Some(jest_environment_value(&text).unwrap_or_else(|| "node".into()))),
@@ -428,13 +423,6 @@ fn vitest_coverage(start_dir: &Path, forced: Option<&Path>) -> Option<CoverageCf
 /// Byte offset of the `coverage` key whose value is an object (`coverage\s*:\s*\{`).
 fn find_coverage_block(text: &str) -> Option<usize> {
     find_block(text, "coverage")
-}
-
-/// What follows the object that `text` starts with (`key: { … }`).
-fn after_block(text: &str) -> &str {
-    let open = text.find('{');
-    let end = open.and_then(|open| balanced_block_end(text, open));
-    end.map_or("", |(_, end)| &text[end + 1..])
 }
 
 /// Byte offset of `key` where its value is an object.
@@ -1422,6 +1410,8 @@ struct Found {
     files: Vec<PathBuf>,
     /// Those whose types Vitest checks.
     type_tests: Vec<PathBuf>,
+    /// What the run says at its end.
+    note: Option<String>,
 }
 
 /// `test.dir`, `test.includeSource` and `test.typecheck` of the Vitest config that governs `cwd`.
@@ -1450,14 +1440,7 @@ fn discover_checked_mode(
     benchmark: bool,
     dir_given: bool,
 ) -> Result<Found, String> {
-    let jest_config = (!benchmark)
-        .then(|| discovery_jest_config(cwd, forced_config))
-        .flatten();
-    let pats = jest_config
-        .is_none()
-        .then(|| vitest_patterns(cwd, forced_config))
-        .flatten();
-    let jest = jest_config.as_ref().map(JestDiscovery::new).transpose()?;
+    let (jest, pats) = discovery_configs(cwd, forced_config, benchmark)?;
     let more = match pats {
         Some(_) if !benchmark => config_discovery(cwd, forced_config)?,
         _ => Default::default(),
@@ -1467,14 +1450,7 @@ fn discover_checked_mode(
     let dir = dir.map(|dir| crate::runner::normalize_path(&base.join(dir)));
     let base = dir.as_deref().unwrap_or(base);
     let start = if cwd.starts_with(base) { cwd } else { base };
-    let globs = pats.as_ref();
-    let include = match benchmark {
-        true => Some(benchmark_globs(cwd, forced_config)),
-        false => globs.and_then(|p| p.include.clone()),
-    };
-    let exclude = globs.and_then(|p| p.exclude.clone());
-    let exclude = exclude.unwrap_or_else(default_exclude_globs);
-    let (include, exclude) = crate::glob_pattern::of_walk(include, exclude, base)?;
+    let (include, exclude) = walk_globs(pats.as_ref(), base)?;
     let selection = Selection {
         base,
         include,
@@ -1482,18 +1458,57 @@ fn discover_checked_mode(
         jest: jest.as_ref(),
         more: &more,
     };
-    let roots = jest.as_ref().map(|j| j.roots.as_slice());
-    let mut all = Vec::new();
-    for root in walk_roots(start, roots) {
-        let prune = |d: &Path| excludes_dir(&selection.exclude, &selection.rel(d));
-        walk(root, &mut all, &|name| selection.may_have(name), &prune);
+    let mut found = selection.find(start)?;
+    found.note = pats.and_then(|pats| pats.note);
+    Ok(found)
+}
+
+/// The config that decides which files run: Jest's, or the patterns of Vitest's.
+fn discovery_configs(
+    cwd: &Path,
+    forced: Option<&Path>,
+    benchmark: bool,
+) -> Result<(Option<JestDiscovery>, Option<Patterns>), String> {
+    let jest = discovery_jest_config(cwd, forced).filter(|_| !benchmark);
+    match jest {
+        Some(config) => Ok((Some(JestDiscovery::new(&config)?), None)),
+        None => Ok((None, run_patterns(cwd, forced, benchmark)?)),
     }
-    selection.select(all)
+}
+
+/// The patterns of a run of tests, or of one of benchmarks: `test.include` has no part in that.
+fn run_patterns(
+    cwd: &Path,
+    forced: Option<&Path>,
+    benchmark: bool,
+) -> Result<Option<Patterns>, String> {
+    let patterns = vitest_patterns(cwd, forced);
+    if !benchmark {
+        return patterns;
+    }
+    let root = find_config(cwd, forced).map_or_else(|| cwd.to_path_buf(), |config| config.dir);
+    Ok(Some(Patterns {
+        root,
+        include: Some(benchmark_globs(cwd, forced)),
+        exclude: patterns.ok().flatten().and_then(|it| it.exclude),
+        note: None,
+    }))
+}
+
+/// `include` and `exclude` as the walk from the folder `base` matches them.
+fn walk_globs(
+    patterns: Option<&Patterns>,
+    base: &Path,
+) -> Result<(Option<Vec<String>>, Vec<String>), String> {
+    let include = patterns.and_then(|it| it.include.clone());
+    let exclude = patterns.and_then(|it| it.exclude.clone());
+    let exclude = exclude.unwrap_or_else(default_exclude_globs);
+    crate::glob_pattern::of_walk(include, exclude, base)
 }
 
 fn benchmark_globs(cwd: &Path, forced: Option<&Path>) -> Vec<String> {
     let config = find_config(cwd, forced);
-    let block = config.and_then(|config| scan_braced(&config.text, "benchmark"));
+    let block = config.and_then(|config| scan_braced(&config.settings(), "benchmark"));
     let include = block.and_then(|block| scan_string_array(&block, "include"));
     include.unwrap_or_else(|| {
         vec!["**/*.{bench,benchmark}.{js,ts,jsx,tsx,mjs,cjs,mts,cts}".to_string()]
@@ -1534,6 +1549,17 @@ impl Selection<'_> {
     fn listed(&self, rel: &str, globs: &[String]) -> bool {
         let matches = |globs: &[String]| globs.iter().any(|glob| glob_matches(glob, rel));
         matches(globs) && !matches(&self.exclude)
+    }
+
+    /// The files in the folder `start`, or in the `roots` of a Jest config.
+    fn find(&self, start: &Path) -> Result<Found, String> {
+        let roots = self.jest.map(|jest| jest.roots.as_slice());
+        let mut all = Vec::new();
+        for root in walk_roots(start, roots) {
+            let prune = |dir: &Path| excludes_dir(&self.exclude, &self.rel(dir));
+            walk(root, &mut all, &|name| self.may_have(name), &prune);
+        }
+        self.select(all)
     }
 
     fn select(&self, all: Vec<PathBuf>) -> Result<Found, String> {
@@ -1732,10 +1758,7 @@ const JEST_CONFIG_NAMES: [&str; 5] = [
 
 /// `exclude` globs when no vitest config exclude applies — vitest's own default-exclude set.
 fn default_exclude_globs() -> Vec<String> {
-    DEFAULT_EXCLUDE_GLOBS
-        .iter()
-        .map(|g| g.to_string())
-        .collect()
+    DEFAULT_EXCLUDE.iter().map(|g| g.to_string()).collect()
 }
 
 /// Roots `discover` walks: jest's `roots` when set, else `cwd`.
@@ -2846,9 +2869,9 @@ fn plan_files(
             .collect()
     };
     let mut test_files = chosen(discovered.files);
-    if let Some(note) = unchecked_types(&chosen(discovered.type_tests)) {
-        push_note(&mut env, note);
-    }
+    let types = unchecked_types(&chosen(discovered.type_tests));
+    let notes = discovered.note.into_iter().chain(types);
+    notes.for_each(|note| push_note(&mut env, note));
     if test_files.is_empty() {
         // vitest: exit 1 (0 with --passWithNoTests), the filters, include and exclude
         let code = i32::from(!opts.pass_with_no_tests);
@@ -2938,7 +2961,11 @@ fn apply_resolved(
     check_resolved_environments(resolved, &files)?;
     check_resolved_retry(resolved, forward)?;
     let type_tests = resolved.type_tests();
-    Ok(Found { files, type_tests })
+    Ok(Found {
+        files,
+        type_tests,
+        note: None,
+    })
 }
 
 /// What a run says at its end about the files whose types are not checked.
@@ -3785,7 +3812,7 @@ fn push_config_env(
     // `server.deps.inline` → TURBO_DEPS_INLINE: the packages whose own imports see vi.mock
     // (vitest runs them through its module runner, turbo-test#216). `*` = `inline: true`.
     let inline = find_config(cwd, forced)
-        .map(|c| config_deps_inline(&c.text))
+        .map(|c| config_deps_inline(&c.settings()))
         .unwrap_or_default();
     if !inline.is_empty() {
         env.push(("TURBO_DEPS_INLINE", inline.join("\u{1f}")));
@@ -3805,7 +3832,7 @@ fn push_config_env(
     }
     // `test.includeTaskLocation: true` → test locations in the JSON report, like the
     // `--includeTaskLocation` flag (which the runner reads itself).
-    if find_config(cwd, forced).is_some_and(|c| config_true(&c.text, "includeTaskLocation")) {
+    if find_config(cwd, forced).is_some_and(|c| config_true(&c.settings(), "includeTaskLocation")) {
         env.push(("TURBO_TASK_LOCATION", "1".to_string()));
     }
 }
@@ -4110,7 +4137,7 @@ fn config_forward(cwd: &Path, forced: Option<&Path>, forward: &mut Vec<String>, 
     forward_node_features(cwd, forced, forward);
     // `test.sequence.concurrent: true` (turbo-test#256)
     let seq = find_config(cwd, forced)
-        .and_then(|c| scan_braced(&c.text, "sequence"))
+        .and_then(|c| scan_braced(&c.settings(), "sequence"))
         .is_some_and(|b| config_true(&b, "concurrent"));
     if seq && !has_flag(forward, SEQUENCE_CONCURRENT) {
         forward.push(SEQUENCE_CONCURRENT.to_string());
@@ -4125,7 +4152,7 @@ fn forward_config_numbers(cwd: &Path, forced: Option<&Path>, forward: &mut Vec<S
         if has_flag(forward, &flag) {
             continue;
         }
-        if let Some(v) = find_config(cwd, forced).and_then(|c| scan_number(&c.text, key)) {
+        if let Some(v) = find_config(cwd, forced).and_then(|c| scan_number(&c.settings(), key)) {
             forward.push(flag);
             forward.push(v);
         }
@@ -4145,7 +4172,7 @@ fn forward_node_features(cwd: &Path, forced: Option<&Path>, forward: &mut Vec<St
     if std::env::var("TURBO_NODE_FEATURES").is_ok() {
         return;
     }
-    let Some(v) = find_config(cwd, forced).and_then(|c| scan_number(&c.text, "nodeFeatures"))
+    let Some(v) = find_config(cwd, forced).and_then(|c| scan_number(&c.settings(), "nodeFeatures"))
     else {
         return;
     };
@@ -4191,7 +4218,7 @@ fn no_files_message(code: i32, files: &[String], cwd: &Path, forced: Option<&Pat
     if !files.is_empty() {
         msg.push_str(&format!("filter: {}\n", files.join(", ")));
     }
-    let pats = vitest_patterns(cwd, forced);
+    let pats = vitest_patterns(cwd, forced).ok().flatten();
     let list =
         |l: Option<&Vec<String>>, default: &str| l.map_or(default.to_string(), |l| l.join(", "));
     let include = list(
@@ -4200,7 +4227,7 @@ fn no_files_message(code: i32, files: &[String], cwd: &Path, forced: Option<&Pat
     );
     let exclude = list(
         pats.as_ref().and_then(|p| p.exclude.as_ref()),
-        DEFAULT_EXCLUDE,
+        &DEFAULT_EXCLUDE.join(", "),
     );
     msg.push_str(&format!("include: {include}\nexclude:  {exclude}"));
     msg

@@ -927,16 +927,22 @@ fn vitest_setup_files_from_vitest_config() {
     );
     assert_eq!(vitest_setup_files(&d.join("src/b.test.ts")).len(), 2);
 
-    // config present but no setupFiles / only unresolvable ones / not an array -> empty
+    // one string is a list of one, as in Vitest
+    let e = tmp("setup-scalar");
+    put(&e, "s1.ts", "");
+    put(
+        &e,
+        "vitest.config.mts",
+        "export default { test: { setupFiles: './s1.ts' } }",
+    );
+    assert_eq!(vitest_setup_files_uncached(&e.join("a.test.ts")).len(), 1);
+
+    // config present but no setupFiles / only unresolvable ones -> empty
     for (name, cfg) in [
         ("none", "export default { test: {} }"),
         (
             "unresolved",
             "export default { test: { setupFiles: ['./nope.ts'] } }",
-        ),
-        (
-            "scalar",
-            "export default { test: { setupFiles: './s1.ts' } }",
         ),
         ("open", "export default { test: { setupFiles: ['./s1.ts' "),
     ] {

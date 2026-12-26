@@ -38,6 +38,10 @@ pub struct Gap {
 }
 
 impl Gap {
+    pub fn at(span: Span) -> Self {
+        unfollowed(span)
+    }
+
     pub fn unfollowed(node: Node) -> Self {
         unfollowed(node_span(node))
     }
@@ -171,6 +175,47 @@ impl<'s, 'a> Config<'s, 'a> {
     /// The config that the file exports.
     pub fn exported_config(&self, program: &'a Program<'a>) -> Result<Node<'a>, Gap> {
         self.exported(program).and_then(|node| self.config(node))
+    }
+
+    /// The same, or the config that a function of another module gets: `defineAppConfig({ test })`.
+    pub fn readable_config(&self, program: &'a Program<'a>) -> Result<Node<'a>, Gap> {
+        let config = self.exported_config(program)?;
+        Ok(self.wrapped(config).unwrap_or(config))
+    }
+
+    fn wrapped(&self, config: Node<'a>) -> Option<Node<'a>> {
+        let Node::Value(Expression::CallExpression(call)) = config else {
+            return None;
+        };
+        let callee = self.settle(Node::Value(&call.callee));
+        let is_foreign = callee.is_err_and(|gap| gap.imported);
+        if self.config_arguments(call).is_some() || !is_foreign {
+            return None;
+        }
+        let argument = call.arguments.first()?.as_expression()?;
+        let config = self.config(Node::Value(argument)).ok()?;
+        let has_test = !self.property(config, "test").values.is_empty();
+        has_test.then_some(config)
+    }
+
+    /// The module that the name at the offset `at` is imported from.
+    pub fn module_at(&self, at: u32) -> Option<&'a str> {
+        let nodes = self.semantic.nodes().iter();
+        let mut names = nodes.filter_map(|node| match node.kind() {
+            AstKind::IdentifierReference(id) if id.span.start == at => self.symbol(id),
+            _ => None,
+        });
+        Some(self.module_name(names.next()?, None)?.1)
+    }
+
+    /// The configs that make up what `call` returns, in the order they are merged.
+    pub fn configs_of(&self, call: &'a CallExpression<'a>) -> Result<Vec<Node<'a>>, Gap> {
+        let Some(count) = self.config_arguments(call) else {
+            return self.returned(call).map(|value| vec![Node::Value(value)]);
+        };
+        let configs = call.arguments.iter().take(count);
+        let config = |it: &'a Argument<'a>| it.as_expression().ok_or(unfollowed(it.span()));
+        configs.map(|it| config(it).map(Node::Value)).collect()
     }
 
     /// `test.<key>` of a config; `key` can be a path (`sequence.hooks`).
@@ -412,7 +457,7 @@ impl<'s, 'a> Config<'s, 'a> {
     }
 
     /// What a config is: a function stands for what it returns.
-    fn config(&self, node: Node<'a>) -> Result<Node<'a>, Gap> {
+    pub fn config(&self, node: Node<'a>) -> Result<Node<'a>, Gap> {
         let node = self.settle(node)?;
         match returned_by(node) {
             Some((value, _)) => value.map(Node::Value).ok_or(unfollowed(node_span(node))),
@@ -645,13 +690,25 @@ impl<'s, 'a> Config<'s, 'a> {
         is_other_export(target).then_some(None)
     }
 
+    /// Whether anything that the file exports has the option `key`, of `test` or by itself.
+    pub fn exports_set(&self, key: &str) -> bool {
+        let nodes = self.semantic.nodes().iter();
+        let exports = nodes.filter_map(|node| match node.kind() {
+            AstKind::ExportDefaultDeclaration(it) => Some(it.span),
+            AstKind::ExportNamedDeclaration(it) => Some(it.span),
+            AstKind::AssignmentExpression(it) => Some(it.span),
+            _ => None,
+        });
+        Reach::of(self.semantic, exports, "test").sets(key, &[])
+    }
+
     /// Whether the config has the option at the path `key` of `test`: a gap may then change it.
     pub fn sets(&self, key: &str, slot: &Slot<'a>) -> bool {
         !slot.values.is_empty() || self.adds(key, slot)
     }
 
     /// Whether the code of the config has the option in another place than the values of `slot`.
-    fn adds(&self, key: &str, slot: &Slot<'a>) -> bool {
+    pub fn adds(&self, key: &str, slot: &Slot<'a>) -> bool {
         let reach = self.reach.get_or_init(|| {
             let exports = self.semantic.nodes().iter().filter_map(|node| {
                 let is_export = match node.kind() {

@@ -164,6 +164,12 @@ turbo-test reads your project's `vitest.config.ts` for `setupFiles`, `environmen
 `+(a)`, `@(a|b)` and `!(a)`; a pattern `!a` in `include` excludes `a`. A pattern that is not supported (`!(a/b)`,
 `{1..10}`, `[[:alpha:]]`, or an `include` that leads out of the folder of the config) stops the run.
 
+They are those of the exported `test`, wherever the file has them (see below what is followed), `mergeConfig` and
+`configDefaults` included; so are the other options, as long as every part of the config is followed. An `include`
+that cannot be read stops the run, because tests could be missed; with an `exclude` that cannot be read, its known
+patterns and the default ones apply. When the config takes options from another module that may have an `include`,
+the run names it at its end.
+
 `test.tags` (an array of object literals with a `name` and Vitest's test options: `timeout`, `retry`,
 `repeats`, `concurrent`, `skip`, `only`, `todo`, `fails`, `meta`, `description`, `priority`),
 `test.tagsFilter` (an array of strings, as in Vitest) and `test.strictTags: false` are read from the

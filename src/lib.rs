@@ -18,6 +18,7 @@ pub mod cli;
 pub mod colors;
 mod config_export;
 mod config_reach;
+mod config_text;
 mod config_value;
 pub(crate) mod convex_bridge;
 pub mod coverage;

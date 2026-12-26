@@ -1007,3 +1007,84 @@ fn a_pattern_that_is_not_known_stops_the_run() {
         );
     }
 }
+
+/// A helper before `include` has an `include` of its own, and `exclude` comes from a name.
+#[test]
+fn include_and_exclude_are_the_options_of_test() {
+    let config = "import { defineConfig, mergeConfig, configDefaults } from 'vitest/config'
+const limits = ({ include }) => ({ include, thresholds: { lines: 1 } })
+const slow = ['**/*.slow.test.ts']
+const base = defineConfig({ test: { coverage: limits({ include: ['src/**/*.ts'] }), include: ['src/*.test.ts'] } })
+export default mergeConfig(base, defineConfig({ test: { include: ['more/*.test.ts'], exclude: [...configDefaults.exclude, ...slow] } }))\n";
+    let files = [
+        ("src/a.test.ts", PASSES),
+        ("src/b.slow.test.ts", PASSES),
+        ("src/c.ts", "export const c = 1\n"),
+        ("more/d.test.ts", PASSES),
+        ("other/e.test.ts", PASSES),
+    ];
+    let p = project("own-include", config, &files);
+    for mode in MODES {
+        assert_eq!(selected(&p, mode), ["a.test.ts", "d.test.ts"], "{mode}");
+    }
+    // without an `include` of its own `test` has the default one
+    let config = "const limits = (options) => options
+export default { test: { coverage: limits({ include: ['src/**/*.ts'], exclude: ['**/*.test.ts'] }) } }\n";
+    let p = project("helper-include", config, &files);
+    let expected = ["a.test.ts", "b.slow.test.ts", "d.test.ts", "e.test.ts"];
+    for mode in MODES {
+        assert_eq!(selected(&p, mode), expected, "{mode}");
+    }
+}
+
+#[test]
+fn an_include_that_may_hide_tests_stops_the_run_or_is_named() {
+    let config = "const globs = () => ['*.test.ts'].concat()\nexport default { test: { include: globs() } }\n";
+    let p = project("unread-include", config, &[("a.test.ts", PASSES)]);
+    let stopped = run(&p, "TURBO_PLAIN", &[], &[]);
+    assert_eq!(stopped.code, Some(1), "{}", stopped.all());
+    let message =
+        "cannot read test.include from the config, so tests could be missed: vitest.config.ts:2:35";
+    assert!(stopped.all().contains(message), "{}", stopped.all());
+    assert_eq!(selected(&p, "TURBO_VITE_MODULES"), ["a.test.ts"]);
+    let config = "import { mergeConfig } from 'vitest/config'\nimport shared from './shared'\nexport default mergeConfig(shared, { test: {} })\n";
+    let shared = "export default { test: { include: ['*.check.ts'] } }\n";
+    let files = [
+        ("a.test.ts", PASSES),
+        ("b.check.ts", PASSES),
+        ("shared.ts", shared),
+    ];
+    let p = project("shared-include", config, &files);
+    let run = run(&p, "TURBO_PLAIN", &[], &[]);
+    let note = "the config takes options from `./shared`, which this runner does not read";
+    assert!(run.all().contains(note), "{}", run.all());
+}
+
+/// Options of the config by other means than a literal in `test`.
+#[test]
+fn literal_options_are_those_of_test() {
+    let config = "const tool = () => ({ name: 'tool' })
+const setup = './setup.ts'
+const shared = { environment: 'jsdom', setupFiles: setup }
+export default {
+  plugins: [tool({ environment: 'node', testTimeout: 1, setupFiles: ['./other.ts'], clearMocks: false })],
+  test: { ...shared, clearMocks: true, testTimeout: process.env.UNSET_TIMEOUT ? 1 : 900 },
+}\n";
+    let test = "import { expect, it, vi } from 'vitest'
+const mock = vi.fn()
+it('a', async () => { mock(); await new Promise((done) => setTimeout(done, 50)); expect([typeof document, globalThis.ready]).toEqual(['object', true]) })
+it('b', () => expect(mock).not.toHaveBeenCalled())\n";
+    let files = [
+        ("a.test.ts", test),
+        ("setup.ts", "globalThis.ready = true\n"),
+    ];
+    let p = project("other-options", config, &files);
+    for mode in MODES {
+        let all = outcome(&p, mode, &[], &[]);
+        assert_eq!(
+            all,
+            (0, vec!["a.test.ts: a=passed, b=passed".into()]),
+            "{mode}"
+        );
+    }
+}

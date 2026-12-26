@@ -97,6 +97,9 @@ All notable changes to `@miaskiewicz/turbo-test`. Format based on
 - More options of the config that were ignored: `repeats`, `sequence.hooks`, `sequence.shuffle` with its seed, which
   the run prints, `resolveSnapshotPath`, `includeSource`, and, in a config that is only parsed, `env` and `dir`.
   One that cannot be read from a parsed config stops the run.
+- `include`, `exclude` and the other options of a config that is only parsed are those of the exported `test`. Before,
+  the first `include` in the text was taken, also that of a helper (`coverage: limits({ include })`), so tests were
+  missed. An `include` that cannot be read stops the run.
 - `include` and `exclude` match like in Vitest: `?(c|m)`, `!(a)`, `@(a|b)`, `[a-c]`, `./a` and `!a` matched nothing
   before, so tests were missed. A pattern that this runner cannot match stops the run.
 - `coverage.enabled: true` in a config turns coverage on and checks its thresholds. A threshold that this runner cannot

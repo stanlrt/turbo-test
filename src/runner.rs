@@ -2041,6 +2041,18 @@ fn forced_env(s: &str) -> Option<String> {
     })
 }
 
+/// The text with the options of the Vitest config in the folder `dir` (see `config_text`).
+fn vitest_settings_in(dir: &Path) -> Option<Arc<str>> {
+    VITEST_CONFIG_FILES
+        .iter()
+        .find_map(|name| vitest_settings(&dir.join(name)).ok())
+}
+
+fn vitest_settings(path: &Path) -> std::io::Result<Arc<str>> {
+    let text = std::fs::read_to_string(path)?;
+    Ok(crate::config_text::settings(&text, path))
+}
+
 fn configured_environment(entry: &Path) -> Option<String> {
     if let Some(project) = crate::resolved_config::project_for(entry) {
         return Some(project.environment.clone());
@@ -2056,10 +2068,8 @@ fn configured_environment(entry: &Path) -> Option<String> {
         };
     }
     for directory in entry.ancestors().skip(1) {
-        for filename in VITEST_CONFIG_FILES {
-            if let Ok(text) = std::fs::read_to_string(directory.join(filename)) {
-                return config_string_value(&text, "environment");
-            }
+        if let Some(text) = vitest_settings_in(directory) {
+            return config_string_value(&text, "environment");
         }
         // The nearest framework config owns the file even when it omits an environment.
         if let Some(text) = jest_config_text(directory) {
@@ -2243,7 +2253,7 @@ fn discovered_isolate_false(entry: &Path) -> bool {
         // any vitest config variant the project uses (dev/ci/coverage/shard commonly set isolate)
         let variants = ["vitest.config.dev.ts", "vitest.config.ci.ts"];
         for cfg in VITEST_CONFIG_FILES.iter().chain(&variants) {
-            if let Ok(s) = std::fs::read_to_string(d.join(cfg)) {
+            if let Ok(s) = vitest_settings(&d.join(cfg)) {
                 if isolate_false_config(&s) {
                     return true;
                 }
@@ -2397,43 +2407,19 @@ fn vitest_setup_files_uncached(entry: &Path) -> Vec<PathBuf> {
 /// `setupFiles` resolved against directory `d` if any vitest config lives here; `None` when none
 /// does (so the caller keeps walking up). An empty vec means "config found, no setupFiles".
 fn vitest_setup_files_in_dir(d: &Path) -> Option<Vec<PathBuf>> {
-    for cfg in VITEST_CONFIG_FILES {
-        let p = d.join(cfg);
-        let Ok(s) = std::fs::read_to_string(&p) else {
-            continue;
-        };
-        return Some(parse_setup_files_array(&s, d));
-    }
-    None
+    vitest_settings_in(d).map(|text| parse_setup_files_array(&text, d))
 }
 
-/// The `setupFiles: [...]` entries in `s`, each resolved against `d`; an empty vec means no
-/// resolvable entries (or no `setupFiles` key at all — vitest's default).
+/// The entries of `setupFiles` (a list or one string) in `s`, each resolved against `d`; an empty
+/// vec means no resolvable entries (or no `setupFiles` key at all — vitest's default).
 fn parse_setup_files_array(s: &str, d: &Path) -> Vec<PathBuf> {
-    let Some(start) = find_config_key(s, "setupFiles") else {
-        return Vec::new();
-    };
-    let tail = &s[start..];
-    let Some(lb) = tail.find('[') else {
-        return Vec::new();
-    };
-    let Some(rb) = tail[lb..].find(']') else {
-        return Vec::new();
-    };
-    let inner = &tail[lb + 1..lb + rb];
-    let mut out = Vec::new();
-    for part in inner.split(',') {
-        let q = part
-            .trim()
-            .trim_matches(|c| c == '\'' || c == '"' || c == '`');
-        if q.is_empty() {
-            continue;
-        }
-        if let Some(abs) = resolve_spec(q, d) {
-            out.push(abs);
-        }
-    }
-    out
+    let files = config_string_value(s, "setupFiles")
+        .map(|file| vec![file])
+        .unwrap_or_else(|| config_string_list(s, "setupFiles"));
+    files
+        .iter()
+        .filter_map(|file| resolve_spec(file, d))
+        .collect()
 }
 
 /// vitest's `snapshotSerializers` (turbo-test#167): the paths in the nearest vitest config,
@@ -2461,13 +2447,11 @@ fn vitest_snapshot_serializers(entry: &Path) -> Vec<PathBuf> {
 fn vitest_snapshot_serializers_uncached(start: &Path) -> Vec<PathBuf> {
     let mut dir = Some(start);
     while let Some(d) = dir {
-        for cfg in VITEST_CONFIG_FILES {
-            if let Ok(s) = std::fs::read_to_string(d.join(cfg)) {
-                return config_string_list(&s, "snapshotSerializers")
-                    .into_iter()
-                    .map(|f| normalize_path(&d.join(f)))
-                    .collect();
-            }
+        if let Some(text) = vitest_settings_in(d) {
+            return config_string_list(&text, "snapshotSerializers")
+                .into_iter()
+                .map(|f| normalize_path(&d.join(f)))
+                .collect();
         }
         dir = d.parent();
     }
@@ -2609,10 +2593,8 @@ fn discovered_runtime_config(start: &Path, env: Option<&str>) -> Option<String> 
     let mut jest: Option<String> = None;
     let mut dir = Some(start);
     while let Some(d) = dir {
-        for cfg in VITEST_CONFIG_FILES {
-            if let Ok(s) = std::fs::read_to_string(d.join(cfg)) {
-                return runtime_config_literal_with(&s, env);
-            }
+        if let Some(text) = vitest_settings_in(d) {
+            return runtime_config_literal_with(&text, env);
         }
         if jest.is_none() {
             jest = jest_config_text(d);
@@ -2758,10 +2740,8 @@ fn dom_switch(entry: &Path, var: &'static str, key: &str) -> bool {
 fn switch_for(start: &Path, env: Option<&str>, key: &str) -> bool {
     let mut dir = Some(start);
     while let Some(d) = dir {
-        for cfg in VITEST_CONFIG_FILES {
-            if let Ok(s) = std::fs::read_to_string(d.join(cfg)) {
-                return switch_from(env, &s, key);
-            }
+        if let Some(text) = vitest_settings_in(d) {
+            return switch_from(env, &text, key);
         }
         dir = d.parent();
     }
@@ -3191,6 +3171,9 @@ fn load_run_config(path: &Path, jest: bool) -> Result<RunConfig, String> {
         text = package_json_jest_block(&text)
             .ok_or_else(|| "selected package.json has no Jest config object".to_string())?;
     }
+    if !jest {
+        text = crate::config_text::settings(&text, path).to_string();
+    }
     Ok(RunConfig {
         dir: path.parent().unwrap_or(Path::new(".")).to_path_buf(),
         text,
@@ -3419,17 +3402,14 @@ pub fn vitest_global_scripts(cwd: &Path) -> Vec<PathBuf> {
     let config = selected_run_config()
         .filter(|config| !config.jest)
         .or_else(|| {
-            VITEST_CONFIG_FILES.iter().find_map(|name| {
-                let path = cwd.join(name);
-                let text = std::fs::read_to_string(path).ok()?;
-                Some(Arc::new(RunConfig {
-                    dir: cwd.to_path_buf(),
-                    text,
-                    jest: false,
-                    allow_nested_jest: false,
-                    reuse: std::sync::OnceLock::new(),
-                }))
-            })
+            let text = vitest_settings_in(cwd)?.to_string();
+            Some(Arc::new(RunConfig {
+                dir: cwd.to_path_buf(),
+                text,
+                jest: false,
+                allow_nested_jest: false,
+                reuse: std::sync::OnceLock::new(),
+            }))
         });
     let Some(config) = config else {
         return Vec::new();

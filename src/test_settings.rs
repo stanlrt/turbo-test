@@ -144,7 +144,7 @@ fn with_reader<T>(text: &str, path: &Path, read: impl FnOnce(&Reader) -> T) -> R
     let semantic = SemanticBuilder::new().build(program).semantic;
     let config = Config::new(&semantic);
     let reader = Reader {
-        root: config.exported_config(program),
+        root: config.readable_config(program),
         config,
         text,
         path,

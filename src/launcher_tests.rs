@@ -119,10 +119,7 @@ fn walk_skips_only_node_modules_and_git() {
     // a directory whose name looks like a test file is descended, not collected
     t.file("g.test.ts/inner.test.ts", T);
     // pruned by vitest's default exclude
-    let def: Vec<String> = DEFAULT_EXCLUDE_GLOBS
-        .iter()
-        .map(|g| g.to_string())
-        .collect();
+    let def: Vec<String> = DEFAULT_EXCLUDE.iter().map(|g| g.to_string()).collect();
     let root = t.0.clone();
     let prune =
         move |d: &Path| excludes_dir(&def, &d.strip_prefix(&root).unwrap().to_string_lossy());
@@ -146,7 +143,7 @@ fn walk_skips_only_node_modules_and_git() {
     .map(|f| t.0.join(f))
     .collect();
     assert_eq!(out, want);
-    assert_eq!(DEFAULT_EXCLUDE_GLOBS, ["**/node_modules/**", "**/.git/**"]);
+    assert_eq!(DEFAULT_EXCLUDE, ["**/node_modules/**", "**/.git/**"]);
     // nothing pruned: those directories are searched too
     let mut all = Vec::new();
     walk(&t.0, &mut all, &is_test_file, &|_| false);
@@ -174,7 +171,7 @@ fn excludes_dir_needs_a_glob_covering_the_whole_directory() {
     // turbo-test#63 item 3: discovery prunes a directory only when an exclude `<prefix>/**`
     // covers everything under it
     let ex = |g: &[&str]| -> Vec<String> { g.iter().map(|s| s.to_string()).collect() };
-    let def = ex(&DEFAULT_EXCLUDE_GLOBS);
+    let def = ex(&DEFAULT_EXCLUDE);
     assert!(excludes_dir(&def, "node_modules") && excludes_dir(&def, "a/b/.git"));
     assert!(!excludes_dir(&def, "src") && !excludes_dir(&def, "node_modules_x"));
     assert!(excludes_dir(&ex(&["e2e/**"]), "e2e") && !excludes_dir(&ex(&["e2e/**"]), "a/e2e"));
@@ -516,13 +513,13 @@ fn vitest_coverage_config() {
 #[test]
 fn vitest_patterns_config() {
     let t = Tmp::new("pats");
-    assert!(vitest_patterns(&t.0, None).is_none());
+    assert!(vitest_patterns(&t.0, None).unwrap().is_none());
     t.file(
         "vitest.config.ts",
         "export default { test: { exclude: ['a'] } }",
     );
     // no include → the default one (None)
-    let p = vitest_patterns(&t.0, None).unwrap();
+    let p = vitest_patterns(&t.0, None).unwrap().unwrap();
     assert_eq!(
         (p.root, p.include, p.exclude),
         (t.0.clone(), None, Some(vec!["a".to_string()]))
@@ -531,7 +528,7 @@ fn vitest_patterns_config() {
         "vitest.config.ts",
         "export default { test: { include: ['a/**'] } }",
     );
-    let p = vitest_patterns(&t.0, None).unwrap();
+    let p = vitest_patterns(&t.0, None).unwrap().unwrap();
     assert_eq!(
         (p.root, p.include, p.exclude),
         (t.0.clone(), Some(vec!["a/**".to_string()]), None)
