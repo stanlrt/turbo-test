@@ -36,7 +36,7 @@ export default { test: { exclude: [...configDefaults.exclude, 'a'], setupFiles: 
 fn a_config_that_is_no_object_stays_as_it_is() {
     for source in [
         "import base from './base'\nexport default mergeConfig(base, { test: { isolate: false } })",
-        "module.exports = { test: { isolate: false } }",
+        "exports.default = { test: { isolate: false } }",
         "export default {",
     ] {
         assert_eq!(flat(source), source);

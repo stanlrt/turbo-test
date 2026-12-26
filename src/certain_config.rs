@@ -1,13 +1,13 @@
 //! Whether a Vitest config means only what its text says. `test` must be a literal: no condition, no
 //! call and no spread of an object. Everything else is a doubt, and the project's own Vitest is asked
 //! (`launcher::ask_vitest`). There is no guess here: a form that is not listed is a doubt. What a
-//! plugin does to `test` in its `config()` hook is not seen.
+//! plugin of another module does to `test` in its `config()` hook is not seen.
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    Argument, ArrayExpressionElement, CallExpression, ExportDefaultDeclarationKind, Expression,
-    IdentifierReference, ImportDeclaration, ObjectExpression, ObjectProperty, ObjectPropertyKind,
-    Program, PropertyKey, PropertyKind, Statement, UnaryOperator,
+    Argument, ArrayExpressionElement, CallExpression, Expression, IdentifierReference,
+    ImportDeclaration, ObjectExpression, ObjectProperty, ObjectPropertyKind, Program, PropertyKey,
+    PropertyKind, Statement, UnaryOperator,
 };
 use oxc_ast::AstKind;
 use oxc_parser::Parser;
@@ -56,7 +56,10 @@ pub fn doubts(text: &str, path: &Path) -> Vec<Doubt> {
         |reader, program| {
             let mut found = Vec::new();
             match reader.root(&program.body) {
-                Some(config) => reader.config(config, &mut found),
+                Some(config) => {
+                    reader.config(config, &mut found);
+                    found.extend(reader.hook().map(|at| (String::new(), at)));
+                }
                 None => found.push((String::new(), exported_at(&program.body))),
             }
             found
@@ -110,11 +113,26 @@ pub struct Reader<'s, 'a> {
     path: &'s Path,
 }
 
-fn exported<'a>(body: &'a [Statement<'a>]) -> Option<&'a ExportDefaultDeclarationKind<'a>> {
-    body.iter().find_map(|statement| match statement {
-        Statement::ExportDefaultDeclaration(it) => Some(&it.declaration),
+/// The value of `export default …`, else of `module.exports = …`.
+fn exported<'a>(body: &'a [Statement<'a>]) -> Option<&'a Expression<'a>> {
+    let export = body.iter().find_map(|statement| match statement {
+        Statement::ExportDefaultDeclaration(it) => Some(it.declaration.as_expression()),
         _ => None,
-    })
+    });
+    export.unwrap_or_else(|| body.iter().find_map(common_export))
+}
+
+fn common_export<'a>(statement: &'a Statement<'a>) -> Option<&'a Expression<'a>> {
+    let Statement::ExpressionStatement(statement) = statement else {
+        return None;
+    };
+    let Expression::AssignmentExpression(it) = &statement.expression else {
+        return None;
+    };
+    let target = it.left.as_member_expression()?;
+    let is_module = target.object().is_specific_id("module");
+    let is_export = is_module && target.static_property_name() == Some("exports");
+    (is_export && it.operator.is_assign()).then_some(&it.right)
 }
 
 fn exported_at(body: &[Statement]) -> Span {
@@ -126,9 +144,21 @@ impl<'a> Reader<'_, 'a> {
         at.source_text(self.text).to_string()
     }
 
+    /// Whether nothing else is done with `module` and `exports`.
+    fn is_only_export(&self) -> bool {
+        let open = self.semantic.scoping().root_unresolved_references();
+        let uses = |name: &str| {
+            open.iter()
+                .filter(|it| *it.0 == name)
+                .map(|it| it.1.len())
+                .sum::<usize>()
+        };
+        uses("module") <= 1 && uses("exports") == 0
+    }
+
     /// The object that the file exports, also through `defineConfig`.
     pub fn root(&self, body: &'a [Statement<'a>]) -> Option<&'a ObjectExpression<'a>> {
-        let config = self.value(exported(body)?.as_expression()?);
+        let config = self.value(exported(body).filter(|_| self.is_only_export())?);
         let config = match config {
             Expression::CallExpression(call) => self.value(self.defined(call)?),
             config => config,
@@ -148,6 +178,17 @@ impl<'a> Reader<'_, 'a> {
                 None => found.push((String::new(), option.span())),
             }
         }
+    }
+
+    /// A `config` hook that a plugin in this file has, or may have.
+    fn hook(&self) -> Option<Span> {
+        self.semantic.nodes().iter().find_map(|node| {
+            let AstKind::ObjectProperty(it) = node.kind() else {
+                return None;
+            };
+            let is_hook = it.key.static_name().as_deref() == Some("config");
+            (is_hook && (it.method || !self.is_literal(&it.value))).then_some(it.span)
+        })
     }
 
     /// The argument of `defineConfig(…)`.

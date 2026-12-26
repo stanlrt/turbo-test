@@ -141,8 +141,12 @@ fn doubts(args: &[String], flags: &Flags, cwd: &Path) -> Vec<Doubt> {
     let root = flags.root.as_deref().unwrap_or(cwd);
     let is_bench = args.first().is_some_and(|arg| arg == "bench");
     let config = find_config(root, flags.config.as_deref()).filter(|_| !is_bench);
+    let workspace = workspace_in(root).filter(|_| !is_bench).map(|path| Doubt {
+        setting: "projects".into(),
+        place: crate::certain_config::place("", &path, 0),
+    });
     let Some((path, config)) = config.and_then(|it| Some((it.source.clone()?, it))) else {
-        return Vec::new();
+        return workspace.into_iter().collect();
     };
     let is_of_app = is_beside_jest(flags, cwd) && !names_test(&config.text);
     if is_of_app || forced_jest_default(&path, &config.text).is_some() {
@@ -161,7 +165,15 @@ fn doubts(args: &[String], flags: &Flags, cwd: &Path) -> Vec<Doubt> {
     if flags.dir.is_some() {
         doubts.push(other("*"));
     }
+    doubts.extend(workspace);
     doubts
+}
+
+/// The file that Vitest 1 to 3 read projects from. (A later one does not, and it is asked all the same.)
+fn workspace_in(root: &Path) -> Option<PathBuf> {
+    let extensions = ["ts", "mts", "cts", "js", "mjs", "cjs", "json"];
+    let paths = extensions.map(|it| root.join(format!("vitest.workspace.{it}")));
+    paths.into_iter().find(|path| path.is_file())
 }
 
 /// Whether the run has the config of an app (`vite.config.ts`) and one of Jest.

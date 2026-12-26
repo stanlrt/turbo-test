@@ -9,6 +9,8 @@ fn settings(source: &str) -> Vec<String> {
 fn a_literal_config_leaves_nothing_open() {
     for source in [
         "export default {}",
+        "module.exports = { test: { include: ['a'] } }",
+        "import babel from 'babel'\nexport default { plugins: [babel({ config: 'a' })], test: {} }",
         "import vue from '@vitejs/plugin-vue'\nexport default { plugins: [vue({ include: [/a/] })], define: { A: a() } }",
         "import { defineConfig } from 'vitest/config'\nexport default defineConfig({ test: { include: ['a'], retry: 1, bail: -1, env: { A: `b` } } })",
         "import { defineConfig as define } from 'vite'\nconst config = { test: { globals: true } } satisfies Config\nexport default define(config as any)",
@@ -67,7 +69,10 @@ fn a_config_that_is_no_literal_can_have_any_setting() {
     for source in [
         "",
         "export default {",
-        "module.exports = { test: {} }",
+        "module.exports = { test: {} }\nmodule.exports.test.include = ['a']",
+        "exports.default = { test: {} }",
+        "export default { plugins: [{ name: 'a', config() {} }], test: {} }",
+        "const own = () => ({ name: 'a', config: hook })\nexport default { plugins: [own()], test: {} }",
         "export default () => ({ test: {} })",
         "export default defineConfig({ test: {} })",
         "import { defineConfig } from './own'\nexport default defineConfig({ test: {} })",

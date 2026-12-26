@@ -463,3 +463,19 @@ fn a_retry_that_could_hide_a_failure_stops_the_run() {
     assert_eq!(told.code, Some(0), "{}", told.all());
     assert!(told.all().contains(message), "{}", told.all());
 }
+
+#[test]
+fn a_plugin_of_the_config_and_a_workspace_file_are_asked_about() {
+    let hook = "export default { plugins: [{ name: 'p', config: () => ({ test: { include: ['b.*'] } }) }], test: {} }\n";
+    let tree = [("a.test.ts", PASSES), ("b.test.ts", PASSES)];
+    let p = project("hook", hook, &tree);
+    let own = run(&p, &[], &[]);
+    assert_eq!(files(&p, &own), ["b.test.ts"], "{}", own.all());
+    let p = project("workspace", "export default { test: {} }\n", &tree);
+    let literal = run(&p, &[], &[NO_NODE]);
+    assert_eq!(literal.code, Some(0), "{}", literal.all());
+    p.file("vitest.workspace.ts", "export default []\n");
+    let asked = run(&p, &[], &[NO_NODE]);
+    let place = "cannot read test.projects from the config, so tests or failures could be missed: vitest.workspace.ts";
+    assert!(asked.all().contains(place), "{}", asked.all());
+}
