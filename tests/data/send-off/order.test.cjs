@@ -25,8 +25,9 @@ const childInput = async () => {
   return child.stdin;
 };
 const connection = () => new Promise((done) => {
-  const server = net.createServer((socket) => socket.resume()).listen(0, () => {
-    const socket = net.connect(server.address().port, () => { server.close(); setTimeout(done, 5, socket); });
+  // (a server that closes before it has accepted the connection can reset it)
+  const server = net.createServer((socket) => { server.close(); socket.resume(); }).listen(0, () => {
+    const socket = net.connect(server.address().port, () => setTimeout(done, 5, socket));
   });
 });
 const endsFirst = (stream, before) => new Promise((done) => {
