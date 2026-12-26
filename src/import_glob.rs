@@ -1219,8 +1219,8 @@ fn matches(
     let me = crate::canon::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
     // `caseSensitive: false`: tinyglobby's caseSensitiveMatch off (the keys keep the files' case)
     let glob = |pattern: &str, path: &str| match call.case_sensitive {
-        true => crate::coverage::glob_matches(pattern, path),
-        false => crate::coverage::glob_matches(&pattern.to_lowercase(), &path.to_lowercase()),
+        true => crate::glob_pattern::matches(pattern, path),
+        false => crate::glob_pattern::matches(&pattern.to_lowercase(), &path.to_lowercase()),
     };
     let mut found: Vec<(String, String)> = Vec::new();
     for (start, rest, relative) in &pos {

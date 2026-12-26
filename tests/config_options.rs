@@ -944,3 +944,66 @@ fn thresholds_stop_a_run_that_does_not_measure_coverage() {
     assert_eq!(run.code, Some(0), "{}", run.all());
     assert!(run.all().contains("coverage is off"));
 }
+
+/// The files that a run with this `test` of the config selects.
+fn selected(p: &Project, mode: &str) -> Vec<String> {
+    let (code, files) = outcome(p, mode, &[], &[]);
+    assert_eq!(code, 0, "{mode}");
+    let name = |line: String| line.split(':').next().unwrap_or_default().to_string();
+    files.into_iter().map(name).collect()
+}
+
+#[test]
+fn include_and_exclude_take_the_patterns_of_vitest() {
+    let names = ["a.test.mts", "b.browser.test.ts", "c.test.ts", "d.spec.ts"];
+    let files = names.map(|name| (name, PASSES));
+    for (name, options, expected) in [
+        ("optional", "include: ['**/*.test.?(c|m)ts']", &names[..3]),
+        ("either", "include: ['*.@(test|spec).ts']", &names[1..]),
+        (
+            "negated",
+            "include: ['**/!(*.browser).test.ts']",
+            &names[2..3],
+        ),
+        ("minus", "include: ['*.test.ts', '!b.*']", &names[2..3]),
+        ("folder", "include: ['./*.spec.ts']", &names[3..]),
+        (
+            "exclude",
+            "exclude: ['**/*.test.?(m)ts', '**/node_modules/**']",
+            &names[3..],
+        ),
+    ] {
+        let config = format!("export default {{ test: {{ {options} }} }}\n");
+        let p = project(&format!("patterns-{name}"), &config, &files);
+        for mode in MODES {
+            assert_eq!(selected(&p, mode), expected, "{mode} {options}");
+        }
+    }
+}
+
+#[test]
+fn a_pattern_that_is_not_known_stops_the_run() {
+    for (name, glob, why) in [
+        (
+            "range",
+            "{1..10}.test.ts",
+            "the range `{1..10}` is not supported",
+        ),
+        ("outside", "../lib/*.ts", "leads out of the folder"),
+    ] {
+        let config = format!("export default {{ test: {{ include: ['{glob}', '*.ts'] }} }}\n");
+        let p = project(
+            &format!("unknown-{name}"),
+            &config,
+            &[("a.test.ts", PASSES)],
+        );
+        let stopped = run(&p, "TURBO_PLAIN", &[], &[]);
+        assert_eq!(stopped.code, Some(1), "{}", stopped.all());
+        assert!(stopped.all().contains(why), "{}", stopped.all());
+        assert!(
+            stopped.all().contains("TURBO_VITE_MODULES=1"),
+            "{}",
+            stopped.all()
+        );
+    }
+}

@@ -16,6 +16,8 @@ use std::sync::{Arc, Mutex};
 
 use base64::Engine;
 
+use crate::glob_pattern::matches as glob_matches;
+
 #[path = "coverage_source.rs"]
 pub(crate) mod source;
 #[path = "coverage_vue.rs"]
@@ -215,23 +217,9 @@ fn scan_ignore_directive(file: &Path, src: &str) {
     }
 }
 
-// ---- glob matching (vitest-style: **, *, ?, {a,b}) against a cwd-relative POSIX path ---------
+// ---- glob matching, against a cwd-relative POSIX path ---------
 
-/// Expand single-level `{a,b,c}` alternations into concrete patterns (no nesting), then test each
-/// expansion. Sufficient for the globs vitest configs use (`src/**/*.{ts,tsx}`).
-fn glob_match(pat: &str, path: &str) -> bool {
-    expand_braces(pat)
-        .iter()
-        .any(|p| simple_match(p.as_bytes(), path.as_bytes()))
-}
-
-/// Public reuse for the CLI launcher's vitest include/exclude discovery: vitest matches the same
-/// `**`/`*`/`?`/`{a,b}` glob shape against a project-root-relative POSIX path. Same matcher → the
-/// launcher's discovery and coverage's file filtering agree on what a glob means.
-pub fn glob_matches(pat: &str, path: &str) -> bool {
-    glob_match(pat, path)
-}
-
+/// Expand single-level `{a,b,c}` alternations into concrete patterns (no nesting).
 pub(crate) fn expand_braces(pat: &str) -> Vec<String> {
     let Some(open) = pat.find('{') else {
         return vec![pat.to_string()];
@@ -249,79 +237,6 @@ pub(crate) fn expand_braces(pat: &str) -> Vec<String> {
         }
     }
     out
-}
-
-/// `**` (followed by `rest`, an optional leading '/' skipped) against the remaining `path`:
-/// greedy with backtracking, the remainder tried at each position to the end of the path.
-fn double_star_match(rest: &[u8], path: &[u8]) -> bool {
-    let rest = rest.strip_prefix(b"/").unwrap_or(rest);
-    if rest.is_empty() {
-        return true; // trailing `**` matches anything
-    }
-    (0..=path.len()).any(|k| simple_match(rest, &path[k..]))
-}
-
-/// One step result of the simple_match loop.
-enum MatchStep {
-    /// Return this verdict immediately.
-    Done(bool),
-    /// Advance state (new pi, si, star, star_si) and continue.
-    Advance(usize, usize, Option<usize>, usize),
-}
-
-/// Try consuming one pattern byte against one path byte; also handles `*` bookkeeping.
-fn simple_step(
-    pat: &[u8],
-    path: &[u8],
-    pi: usize,
-    si: usize,
-    star: Option<usize>,
-    star_si: usize,
-) -> MatchStep {
-    if pi < pat.len() {
-        match pat[pi] {
-            b'*' => {
-                if pi + 1 < pat.len() && pat[pi + 1] == b'*' {
-                    return MatchStep::Done(double_star_match(&pat[pi + 2..], &path[si..]));
-                }
-                // single `*` — matches zero+ non-separator chars
-                return MatchStep::Advance(pi + 1, si, Some(pi), si);
-            }
-            b'?' if path[si] != b'/' => return MatchStep::Advance(pi + 1, si + 1, star, star_si),
-            c if c == path[si] => return MatchStep::Advance(pi + 1, si + 1, star, star_si),
-            _ => {}
-        }
-    }
-    // mismatch — backtrack into the last single `*` if any (but never across '/')
-    if let Some(sp) = star {
-        if path[star_si] != b'/' {
-            return MatchStep::Advance(sp + 1, star_si + 1, star, star_si + 1);
-        }
-    }
-    MatchStep::Done(false)
-}
-
-/// Match a brace-free glob (`**` spans path separators, `*`/`?` do not) against a path.
-fn simple_match(pat: &[u8], path: &[u8]) -> bool {
-    let (mut pi, mut si) = (0usize, 0usize);
-    // backtrack state for the most recent `*` (single-segment star)
-    let (mut star, mut star_si): (Option<usize>, usize) = (None, 0);
-    while si < path.len() {
-        match simple_step(pat, path, pi, si, star, star_si) {
-            MatchStep::Done(v) => return v,
-            MatchStep::Advance(npi, nsi, nstar, nstar_si) => {
-                pi = npi;
-                si = nsi;
-                star = nstar;
-                star_si = nstar_si;
-            }
-        }
-    }
-    // consume trailing `*` / `**` in the pattern
-    while pi < pat.len() && pat[pi] == b'*' {
-        pi += 1;
-    }
-    pi == pat.len()
 }
 
 /// A path as a vite/vitest module id: `/` separators. Only Windows rewrites `\\` (on POSIX a
@@ -364,11 +279,11 @@ fn passes_globs(file: &Path) -> bool {
 /// Include/exclude decision for a cwd-relative POSIX path: empty include = everything.
 fn glob_filter(rel: &str, inc: &[String], exc: &[String]) -> bool {
     // (`src.ts/**` is `src.ts` too)
-    let included = |g: &String| glob_match(g, rel) || g.strip_suffix("/**") == Some(rel);
+    let included = |g: &String| glob_matches(g, rel) || g.strip_suffix("/**") == Some(rel);
     if !inc.is_empty() && !inc.iter().any(included) {
         return false;
     }
-    if exc.iter().any(|g| glob_match(g, rel)) {
+    if exc.iter().any(|g| glob_matches(g, rel)) {
         return false;
     }
     true
@@ -1837,16 +1752,5 @@ mod tests {
             split_globs("src/**/*.{ts,tsx},lib/**/*.{js,jsx}"),
             vec!["src/**/*.{ts,tsx}", "lib/**/*.{js,jsx}"]
         );
-    }
-
-    #[test]
-    fn brace_glob_matches_each_alternative() {
-        assert!(glob_match("src/**/*.{ts,tsx}", "src/a/b.ts"));
-        assert!(glob_match("src/**/*.{ts,tsx}", "src/a/b.tsx"));
-        assert!(!glob_match("src/**/*.{ts,tsx}", "src/a/b.js"));
-        // ** spans separators; * does not
-        assert!(glob_match("src/**", "src/a/b/c.ts"));
-        assert!(glob_match("src/*.ts", "src/x.ts"));
-        assert!(!glob_match("src/*.ts", "src/a/x.ts"));
     }
 }

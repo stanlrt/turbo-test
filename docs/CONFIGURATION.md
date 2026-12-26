@@ -160,6 +160,10 @@ semi-space size is 128 MiB.
 turbo-test reads your project's `vitest.config.ts` for `setupFiles`, `environment`, `isolate`, and
 `test.include` / `test.exclude`. No separate config needed for most suites.
 
+`include` and `exclude` take the patterns of Vitest: `*`, `**`, `?`, `{a,b}`, `[a-c]`, `(a|b)`, `?(a)`, `*(a)`,
+`+(a)`, `@(a|b)` and `!(a)`; a pattern `!a` in `include` excludes `a`. A pattern that is not supported (`!(a/b)`,
+`{1..10}`, `[[:alpha:]]`, or an `include` that leads out of the folder of the config) stops the run.
+
 `test.tags` (an array of object literals with a `name` and Vitest's test options: `timeout`, `retry`,
 `repeats`, `concurrent`, `skip`, `only`, `todo`, `fails`, `meta`, `description`, `priority`),
 `test.tagsFilter` (an array of strings, as in Vitest) and `test.strictTags: false` are read from the

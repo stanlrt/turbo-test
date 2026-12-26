@@ -264,37 +264,6 @@ fn expand_braces_handles_none_unclosed_and_multiple_groups() {
 }
 
 #[test]
-fn simple_match_question_mark_and_single_star() {
-    assert!(glob_match("a?c", "abc"));
-    assert!(!glob_match("a?c", "a/c")); // `?` never matches a separator
-    assert!(!glob_match("a?c", "ac"));
-    assert!(glob_match("a*c", "abbbc")); // `*` backtracks
-    assert!(glob_match("a*c", "ac"));
-    assert!(!glob_match("a*c", "ab/c")); // `*` never crosses '/'
-    assert!(!glob_match("a*", "a/b"));
-    assert!(glob_match("src/*", "src/x"));
-    assert!(glob_match("src/*", "src/")); // trailing star matches empty
-    assert!(!glob_match("abc", "ab")); // pattern longer than path
-    assert!(!glob_match("ab", "abc")); // path longer than pattern, no star
-    assert!(!glob_match("x*y", "xay/b"));
-}
-
-#[test]
-fn simple_match_double_star() {
-    assert!(glob_match("**", "a/b/c"));
-    assert!(glob_match("src/**/x.ts", "src/x.ts")); // `**/` matches zero dirs
-    assert!(glob_match("src/**/x.ts", "src/a/b/x.ts"));
-    assert!(!glob_match("src/**/x.ts", "src/a/y.ts"));
-    assert!(!glob_match("src/**/x.ts", "lib/a/x.ts"));
-    assert!(glob_match("**/*.test.ts", "a/b/c.test.ts"));
-    assert!(glob_match("a/**", "a/")); // trailing `**`
-    assert!(glob_match("src**x", "src/a/x")); // `**` with no separator after it
-                                              // the public alias used by the launcher's include discovery agrees
-    assert!(glob_matches("src/**/*.{ts,tsx}", "src/a/b.tsx"));
-    assert!(!glob_matches("src/**/*.{ts,tsx}", "src/a/b.jsx"));
-}
-
-#[test]
 fn glob_filter_applies_include_then_exclude() {
     let inc = vec!["src/**/*.{ts,tsx}".to_string()];
     let exc = vec!["**/*.gen.ts".to_string()];

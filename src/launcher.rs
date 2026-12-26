@@ -22,7 +22,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::coverage::glob_matches;
+use crate::glob_pattern::matches as glob_matches;
 
 /// vitest's default `test.exclude` (what applies when a config does not set one).
 const DEFAULT_EXCLUDE_GLOBS: [&str; 2] = ["**/node_modules/**", "**/.git/**"];
@@ -1395,13 +1395,10 @@ fn filter_matches(root: &Path, proc_cwd: &Path, f: &str, t: &Path) -> bool {
     test_file.contains(&f.to_lowercase()) || test_file.contains(&relative.to_lowercase())
 }
 
-/// Whether an exclude glob covers every path under directory `rel` (a `<prefix>/**` glob whose
-/// prefix matches it), so discovery need not descend into it.
+/// Whether an exclude glob matches the directory `rel` (`<name>/**` matches `<name>` too), so
+/// discovery need not descend into it.
 fn excludes_dir(exclude: &[String], rel: &str) -> bool {
-    exclude.iter().any(|g| {
-        g.strip_suffix("/**")
-            .is_some_and(|prefix| glob_matches(prefix, rel))
-    })
+    exclude.iter().any(|glob| glob_matches(glob, rel))
 }
 
 /// Default discovery: all test files under `cwd` matching the config's `test.include` (else vitest's
@@ -1471,15 +1468,17 @@ fn discover_checked_mode(
     let base = dir.as_deref().unwrap_or(base);
     let start = if cwd.starts_with(base) { cwd } else { base };
     let globs = pats.as_ref();
+    let include = match benchmark {
+        true => Some(benchmark_globs(cwd, forced_config)),
+        false => globs.and_then(|p| p.include.clone()),
+    };
+    let exclude = globs.and_then(|p| p.exclude.clone());
+    let exclude = exclude.unwrap_or_else(default_exclude_globs);
+    let (include, exclude) = crate::glob_pattern::of_walk(include, exclude, base)?;
     let selection = Selection {
         base,
-        include: match benchmark {
-            true => Some(benchmark_globs(cwd, forced_config)),
-            false => globs.and_then(|p| p.include.clone()),
-        },
-        exclude: globs
-            .and_then(|p| p.exclude.clone())
-            .unwrap_or_else(default_exclude_globs),
+        include,
+        exclude,
         jest: jest.as_ref(),
         more: &more,
     };

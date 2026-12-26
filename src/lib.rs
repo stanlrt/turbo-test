@@ -44,6 +44,7 @@ mod fs_waits;
 mod fs_watch;
 #[cfg(windows)]
 pub mod fs_windows;
+mod glob_pattern;
 pub mod graph;
 mod heap_compat;
 pub mod heap_guard;

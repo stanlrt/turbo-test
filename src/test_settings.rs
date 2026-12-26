@@ -83,7 +83,7 @@ pub struct Discovery {
 }
 
 /// Vitest's default `typecheck.include`.
-const TYPE_TESTS: &str = "**/*.{test,spec}-d.{ts,tsx,js,jsx,mts,cts,mjs,cjs,mtsx,ctsx,mjsx,cjsx}";
+const TYPE_TESTS: &str = "**/*.{test,spec}-d.?(c|m)[jt]s?(x)";
 
 /// The options of `test.coverage` that `coverage_config` applies, and where they are.
 const COVERAGE_KEYS: [(&str, &str); 9] = [
