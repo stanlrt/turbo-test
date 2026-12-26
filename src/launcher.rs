@@ -2870,12 +2870,9 @@ fn check_resolved(
         check_resolved_environments(resolved, files)?;
         return retry;
     }
-    let shared = resolved.shared.first().map(|file| {
-        let file = file.display();
-        format!("{file} is a file of several projects, and it runs only in the first one")
-    });
-    let notes = [shared, retry.err()].into_iter().flatten();
-    notes.for_each(|note| push_note(env, format!("turbo-test: warning: {note}")));
+    if let Err(note) = retry {
+        push_note(env, format!("turbo-test: warning: {note}"));
+    }
     Ok(())
 }
 
@@ -4131,19 +4128,29 @@ fn no_files_message(code: i32, files: &[String], cwd: &Path, forced: Option<&Pat
     if !files.is_empty() {
         msg.push_str(&format!("filter: {}\n", files.join(", ")));
     }
-    let pats = vitest_patterns(cwd, forced);
-    let list =
-        |l: Option<&Vec<String>>, default: &str| l.map_or(default.to_string(), |l| l.join(", "));
-    let include = list(
-        pats.as_ref().and_then(|p| p.include.as_ref()),
-        DEFAULT_INCLUDE,
-    );
-    let exclude = list(
-        pats.as_ref().and_then(|p| p.exclude.as_ref()),
-        &DEFAULT_EXCLUDE.join(", "),
-    );
-    msg.push_str(&format!("include: {include}\nexclude:  {exclude}"));
+    match crate::resolved_config::active().map(|resolved| &resolved.projects[..]) {
+        Some([project]) => msg.push_str(&patterns_text(&project.raw)),
+        Some(projects) => projects.iter().for_each(|project| {
+            let patterns = patterns_text(&project.raw);
+            msg.push_str(&format!("\n|{}| \n\n{patterns}\n", project.name));
+        }),
+        None => {
+            let test = find_config(cwd, forced).map(|config| config.test());
+            msg.push_str(&patterns_text(&test.unwrap_or_default()));
+        }
+    }
     msg
+}
+
+/// The `include` and the `exclude` of a project, `test` as JSON.
+fn patterns_text(test: &serde_json::Value) -> String {
+    let list = |name: &str, default: &[&str]| {
+        let own = texts(&test[name]).map(|it| it.join(", "));
+        own.unwrap_or_else(|| default.join(", "))
+    };
+    let include = list("include", &[DEFAULT_INCLUDE]);
+    let exclude = list("exclude", &DEFAULT_EXCLUDE);
+    format!("include: {include}\nexclude:  {exclude}")
 }
 
 /// Select changed tests and their transitive importers; no matches is a successful empty run.

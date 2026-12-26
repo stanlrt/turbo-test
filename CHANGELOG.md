@@ -93,6 +93,8 @@ All notable changes to `@miaskiewicz/turbo-test`. Format based on
   `root`) is read by the project's own Vitest, once at the start, so the run has the files and options that Vitest has.
   Before, turbo-test read parts of it from the text, and tests could be missed. A literal config is still only parsed.
   Without Vitest the run stops when the setting could hide tests or failures, and names every other one at its end.
+- A test file that several of `test.projects` select runs in each of them, with its options, and the reports name the
+  project. Before, it ran once, or the run stopped. `--since-last-run` keeps the failure of one project when the file passes in another.
 - `root` of the config and `--root` are the folder of the run, and each of `test.projects` has its own aliases,
   `testTimeout`, `hookTimeout` and `maxConcurrency`, where Vitest resolves the config.
 - `test.globals: false` in a Vitest config hides `describe`, `it`, `expect`, `vi` and the other globals, as in

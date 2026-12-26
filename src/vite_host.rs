@@ -262,7 +262,8 @@ pub fn global_setup(files: &[PathBuf]) -> Result<(), String> {
     };
     let mut names: Vec<&str> = files
         .iter()
-        .filter_map(|file| Some(resolved.project_of(file)?.name.as_str()))
+        .flat_map(|file| resolved.projects_of(file))
+        .map(|project| resolved.projects[*project].name.as_str())
         .collect();
     names.sort_unstable();
     names.dedup();

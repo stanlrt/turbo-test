@@ -70,6 +70,8 @@ pub struct FileResult {
     /// Run-level errors: fail the process/history without rewriting Vitest test or suite states.
     pub unhandled_errors: Vec<String>,
     pub(crate) dependencies: Option<crate::run_history::Fingerprints>,
+    /// The name of its project.
+    pub project: String,
 }
 
 /// Which reporter to emit. Anything turbo-test does not implement is accepted-and-ignored and
@@ -620,7 +622,11 @@ fn writable_durations_path() -> PathBuf {
 /// both cohesive shared blocks and individual `isolate: true` files by descending weight (using
 /// duration history when available, else file-size + environment heuristics) so long DOM suites start
 /// immediately at t=0 without queueing behind fast Node tests or shorter shared files.
-fn schedule_order_for_run(files: &[PathBuf], hist: &HashMap<String, f64>) -> Vec<usize> {
+fn schedule_order_for_run(
+    files: &[PathBuf],
+    projects: &[Option<usize>],
+    hist: &HashMap<String, f64>,
+) -> Vec<usize> {
     let Some(resolved) = crate::resolved_config::active() else {
         return schedule_order(files, hist);
     };
@@ -649,6 +655,7 @@ fn schedule_order_for_run(files: &[PathBuf], hist: &HashMap<String, f64>) -> Vec
     let mut blocks: Vec<Block> = Vec::new();
     let mut ungrouped: Vec<usize> = Vec::new();
     for (idx, file) in files.iter().enumerate() {
+        crate::resolved_config::enter(projects.get(idx).copied().flatten());
         match resolved.schedule_group_of(file) {
             Some((false, proj_idx, env)) => {
                 shared_groups.entry((proj_idx, env)).or_default().push(idx);
@@ -663,6 +670,7 @@ fn schedule_order_for_run(files: &[PathBuf], hist: &HashMap<String, f64>) -> Vec
             None => ungrouped.push(idx),
         }
     }
+    crate::resolved_config::enter(None);
     for (_, mut idxs) in shared_groups {
         idxs.sort_by(|&a, &b| durs[b].total_cmp(&durs[a]));
         let max_d = idxs.first().map_or(0.0, |&i| durs[i]);
@@ -898,6 +906,7 @@ pub fn file_result(idx: usize, file: &Path, r: FileOutcome, dur_ms: f64) -> File
                 waited_ms: rep.waited_ms,
                 unhandled_errors: rep.unhandled_errors,
                 dependencies: None,
+                project: String::new(),
             }
         }
         Err(e) => FileResult {
@@ -921,6 +930,7 @@ pub fn file_result(idx: usize, file: &Path, r: FileOutcome, dur_ms: f64) -> File
             waited_ms: 0.0,
             unhandled_errors: Vec::new(),
             dependencies: None,
+            project: String::new(),
         },
     }
 }
@@ -946,6 +956,8 @@ pub fn run_files(
 struct Reports<'a> {
     checkpoint: Option<JsonCheckpoint<'a>>,
     live: Option<Arc<Live>>,
+    /// The project of each file.
+    projects: &'a [Option<usize>],
 }
 
 fn run_files_reporting(
@@ -955,7 +967,11 @@ fn run_files_reporting(
     order: &[usize],
     jobs: usize,
     bail: usize,
-    Reports { checkpoint, live }: Reports<'_>,
+    Reports {
+        checkpoint,
+        live,
+        projects,
+    }: Reports<'_>,
 ) -> Vec<FileResult> {
     let cursor = AtomicUsize::new(0);
     let results = Mutex::new((Vec::<FileResult>::new(), false));
@@ -986,7 +1002,10 @@ fn run_files_reporting(
                         last_file = Some(idx);
                         let file = &files[idx];
                         runner::set_worker_slot(pool, i);
-                        crate::live_report::begin_file(live, &names[idx]);
+                        let project = projects.get(idx).copied().flatten();
+                        crate::resolved_config::enter(project);
+                        let project = crate::resolved_config::name_of(project);
+                        crate::live_report::begin_file(live, &names[idx], project);
                         let t = Instant::now();
                         crate::run_history::begin(file);
                         let r = execute_file(engine, file);
@@ -996,6 +1015,7 @@ fn run_files_reporting(
                         let mut fr =
                             file_result(idx, &names[idx], r, elapsed_ns as f64 / 1_000_000.0);
                         fr.dependencies = dependencies;
+                        fr.project = project.to_string();
                         crate::live_report::end_file(&fr);
                         if bail > 0 {
                             failed_total.fetch_add(
@@ -2475,6 +2495,8 @@ fn run_prepared(opts: Options) -> i32 {
     // (turbo-test#457).
     write_incomplete_run_placeholder(&opts);
     let files = apply_shard(opts.files.clone(), opts.shard);
+    let (files, projects): (Vec<_>, Vec<_>) =
+        crate::resolved_config::runs(files).into_iter().unzip();
     let jobs = effective_pool_jobs(
         opts.jobs,
         jobs_explicitly_set(),
@@ -2506,7 +2528,7 @@ fn run_prepared(opts: Options) -> i32 {
         .unwrap_or_default();
     let hist_path = writable_durations_path();
     let hist = load_durations(&hist_path);
-    let order = schedule_order_for_run(&files, &hist);
+    let order = schedule_order_for_run(&files, &projects, &hist);
 
     let start_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -2525,6 +2547,7 @@ fn run_prepared(opts: Options) -> i32 {
     let reports = Reports {
         checkpoint: JsonCheckpoint::new(&opts, &files, start_ms),
         live: live.clone(),
+        projects: &projects,
     };
     let result = execute_project(&opts, &files, &names, &order, jobs, reports, &history_root);
     let (res, teardown_failed) = match result {

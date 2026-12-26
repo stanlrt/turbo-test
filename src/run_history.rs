@@ -294,8 +294,17 @@ pub fn record(
         return;
     }
     let mut history = load(root);
+    let mut seen = std::collections::HashSet::new();
     for result in results {
-        update_record(&mut history, files, result, partial, graph_failed);
+        // (a file of several projects: a later one does not replace the failure of another)
+        let is_first = files.get(result.idx).is_some_and(|file| seen.insert(file));
+        update_record(
+            &mut history,
+            files,
+            result,
+            partial || !is_first,
+            graph_failed,
+        );
     }
     write_history(root, &history);
 }

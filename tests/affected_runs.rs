@@ -837,3 +837,26 @@ fn since_last_run_tracks_higher_priority_module_candidates() {
         }
     }
 }
+
+/// The file fails in the first project and passes in the last.
+#[test]
+fn a_failure_in_one_project_is_not_replaced_by_the_next() {
+    let p = Project::new("affected-projects");
+    let modules = common::repo_root().join("node_modules");
+    std::os::unix::fs::symlink(modules, p.dir.join("node_modules")).unwrap();
+    p.file(
+        "vitest.config.js",
+        "module.exports = { test: { globals: true, projects: [
+  { test: { name: 'node', environment: 'node' } },
+  { test: { name: 'dom', environment: 'jsdom' } }] } }",
+    );
+    p.file(
+        "a.test.js",
+        "test('a', () => expect(typeof document).toBe('object'))",
+    );
+    for _ in 0..2 {
+        let run = run(&p);
+        assert_eq!(run.code, Some(1), "{}", run.all());
+        assert!(run.all().contains("a.test.js"), "{}", run.all());
+    }
+}

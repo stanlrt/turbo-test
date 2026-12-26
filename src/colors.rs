@@ -80,6 +80,9 @@ colors! {
     white = "\x1b[37m", "\x1b[39m";
     gray = "\x1b[90m", "\x1b[39m";
     bg_red = "\x1b[41m", "\x1b[49m";
+    bg_green = "\x1b[42m", "\x1b[49m";
+    bg_yellow = "\x1b[43m", "\x1b[49m";
+    bg_magenta = "\x1b[45m", "\x1b[49m";
     bg_cyan = "\x1b[46m", "\x1b[49m";
 }
 

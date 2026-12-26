@@ -2155,6 +2155,6 @@ fn schedule_order_prioritizes_slowest_files_first_with_history() {
     let mut hist = HashMap::new();
     hist.insert(history_key(&small), 10.0);
     hist.insert(history_key(&big), 250.0);
-    let order = schedule_order_for_run(&files, &hist);
+    let order = schedule_order_for_run(&files, &[], &hist);
     assert_eq!(order, vec![1, 0]);
 }

@@ -175,6 +175,12 @@ no literal could hide tests or failures: `include`, `exclude`, `includeSource`, 
 message has the error of Vitest and the flag that replaces the setting, where there is one. For another setting the
 tests run without it, and the run names it at its end.
 
+A file that several of `test.projects` select runs once in each, with the options, aliases and setup files of that
+project. The `globalSetup` of the config runs once, and so does that of a project, if a file of it runs. The reports for people name
+the project. `--project` is refused, and the packages of `server.deps.inline` are one list for all projects.
+
+In a project with a Jest config, a `vite.config.ts` that says nothing about tests is left alone.
+
 What a plugin changes in `test` with its `config()` hook is not seen in a literal config. Set `TURBO_VITE_HOST=1`, and Vitest
 is always asked, or `TURBO_VITE_MODULES=1`, and Vite also loads the modules.
 

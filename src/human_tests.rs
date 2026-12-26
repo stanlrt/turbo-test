@@ -27,6 +27,7 @@ fn file(idx: usize, tests: Vec<TestCase>) -> FileResult {
         waited_ms: 0.0,
         unhandled_errors: Vec::new(),
         dependencies: None,
+        project: String::new(),
     }
 }
 
@@ -89,7 +90,7 @@ fn render(kind: Kind, res: &[FileResult], run: &Run) -> (String, String) {
     let live = crate::live_report::Live::new(kind, run.colors, output);
     live.banner(run.root, None);
     for r in res {
-        crate::live_report::begin_file(Some(&live), &run.names[r.idx]);
+        crate::live_report::begin_file(Some(&live), &run.names[r.idx], &r.project);
         crate::live_report::end_file(r);
     }
     live.finish();

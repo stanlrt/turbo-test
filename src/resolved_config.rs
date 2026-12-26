@@ -39,15 +39,46 @@ pub struct Resolved {
     pub global_setup: bool,
     /// `test.coverage` of the root config.
     pub coverage: Value,
-    /// The files of several projects; they run in the first one.
-    pub shared: Vec<PathBuf>,
     /// The config was resolved because its text did not tell everything, not because the user asked
     /// for Vite: the run differs from one that parses the config in nothing but the settings.
     pub is_automatic: bool,
     /// The seed that the run prints: something runs in a random order.
     pub seed: Option<f64>,
-    by_file: HashMap<PathBuf, usize>,
-    env_cache: RwLock<HashMap<PathBuf, String>>,
+    /// The projects of each file; one that several select runs in each.
+    by_file: HashMap<PathBuf, Vec<usize>>,
+    env_cache: RwLock<HashMap<(usize, PathBuf), String>>,
+}
+
+/// A test file, and its project in a run with a resolved config.
+pub type FileRun = (PathBuf, Option<usize>);
+
+thread_local! {
+    /// The project whose files this thread runs now.
+    static CURRENT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// This thread goes on with a file of `project`: what is asked about the file is what that project says.
+pub fn enter(project: Option<usize>) {
+    CURRENT.with(|current| current.set(project));
+}
+
+/// `files`, each once for every project that selects it.
+pub fn runs(files: Vec<PathBuf>) -> Vec<FileRun> {
+    let projects = |file: &Path| active().map_or(&[][..], |it| it.projects_of(file));
+    let run = |file: PathBuf| match projects(&file) {
+        [] => vec![(file, None)],
+        projects => projects
+            .iter()
+            .map(|it| (file.clone(), Some(*it)))
+            .collect(),
+    };
+    files.into_iter().flat_map(run).collect()
+}
+
+/// The name of a project that a run of a file has.
+pub fn name_of(project: Option<usize>) -> &'static str {
+    let project = project.and_then(|it| active()?.projects.get(it));
+    project.map_or("", |it| it.name.as_str())
 }
 
 static RESOLVED: OnceLock<Option<Resolved>> = OnceLock::new();
@@ -125,30 +156,21 @@ fn project(value: &Value) -> Result<Project, String> {
     })
 }
 
-pub fn parse(text: &str) -> Result<Resolved, String> {
-    let resolved = read(text)?;
-    match resolved.shared.first() {
-        Some(file) => Err(format!("{} belongs to two projects", file.display())),
-        None => Ok(resolved),
-    }
-}
-
-/// The project of each file, and the files that have several.
-fn files_of(projects: &[Project]) -> (HashMap<PathBuf, usize>, Vec<PathBuf>) {
-    let mut by_file = HashMap::new();
-    let mut shared = Vec::new();
+/// The projects of each file, by its path and by its real one.
+fn files_of(projects: &[Project]) -> HashMap<PathBuf, Vec<usize>> {
+    let mut by_file: HashMap<PathBuf, Vec<usize>> = HashMap::new();
     for (index, p) in projects.iter().enumerate() {
-        for file in &p.files {
-            if *by_file.entry(canonical(file)).or_insert(index) != index {
-                shared.push(file.clone());
+        for file in p.files.iter().flat_map(|it| [it.clone(), canonical(it)]) {
+            let projects = by_file.entry(file).or_default();
+            if projects.last() != Some(&index) {
+                projects.push(index);
             }
-            by_file.entry(file.clone()).or_insert(index);
         }
     }
-    (by_file, shared)
+    by_file
 }
 
-fn read(text: &str) -> Result<Resolved, String> {
+pub fn parse(text: &str) -> Result<Resolved, String> {
     let json: Value =
         serde_json::from_str(text).map_err(|e| format!("invalid resolved config: {e}"))?;
     if json.get("schema").and_then(Value::as_str) != Some(SCHEMA) {
@@ -160,14 +182,13 @@ fn read(text: &str) -> Result<Resolved, String> {
         .iter()
         .map(project)
         .collect::<Result<Vec<_>, _>>()?;
-    let (by_file, shared) = files_of(&projects);
+    let by_file = files_of(&projects);
     Ok(Resolved {
         root: PathBuf::from(json["root"].as_str().ok_or("resolved config has no root")?),
         projects,
         global_setup: json["globalSetup"] == true,
         coverage: json["coverage"].clone(),
         seed: json["seed"].as_f64(),
-        shared,
         is_automatic: false,
         by_file,
         env_cache: RwLock::new(HashMap::new()),
@@ -186,7 +207,7 @@ fn load() -> Option<Resolved> {
 pub fn adopt(path: &Path) -> Result<(), String> {
     let text = std::fs::read_to_string(path)
         .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
-    let resolved = read(&text)?;
+    let resolved = parse(&text)?;
     let _ = RESOLVED.set(Some(Resolved {
         is_automatic: true,
         ..resolved
@@ -205,11 +226,18 @@ pub fn active() -> Option<&'static Resolved> {
 }
 
 impl Resolved {
+    pub fn projects_of(&self, file: &Path) -> &[usize] {
+        let projects = self.by_file.get(file);
+        let projects = projects.or_else(|| self.by_file.get(&canonical(file)));
+        projects.map_or(&[], Vec::as_slice)
+    }
+
+    /// The project that this thread runs `file` in, else the first one that has it.
     pub fn project_index_of(&self, file: &Path) -> Option<usize> {
-        self.by_file
-            .get(file)
-            .copied()
-            .or_else(|| self.by_file.get(&canonical(file)).copied())
+        let projects = self.projects_of(file);
+        let current = CURRENT.with(std::cell::Cell::get);
+        let current = current.filter(|it| projects.contains(it));
+        current.or_else(|| projects.first().copied())
     }
 
     pub fn project_of(&self, file: &Path) -> Option<&Project> {
@@ -219,16 +247,15 @@ impl Resolved {
     /// Cached per-file environment (`@vitest-environment` pragma, else project's default),
     /// reading the file from disk at most once per run.
     pub fn file_env_of(&self, file: &Path) -> Option<String> {
-        if let Some(env) = self.env_cache.read().unwrap().get(file) {
+        let index = self.project_index_of(file)?;
+        let key = (index, file.to_path_buf());
+        if let Some(env) = self.env_cache.read().unwrap().get(&key) {
             return Some(env.clone());
         }
-        let project = self.project_of(file)?;
+        let project = &self.projects[index];
         let source = std::fs::read_to_string(file).unwrap_or_default();
         let env = file_environment(project, &source);
-        self.env_cache
-            .write()
-            .unwrap()
-            .insert(file.to_path_buf(), env.clone());
+        self.env_cache.write().unwrap().insert(key, env.clone());
         Some(env)
     }
 

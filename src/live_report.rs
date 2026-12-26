@@ -207,6 +207,7 @@ impl Live {
 struct File {
     live: Arc<Live>,
     name: String,
+    project: String,
     /// The first attempt: under isolate reuse a second one can replace it.
     first: bool,
     /// The texts of an attempt that can be replaced, for its end.
@@ -229,11 +230,12 @@ fn with_file<T>(run: impl FnOnce(&mut File) -> T) -> Option<T> {
     FILE.with(|file| file.borrow_mut().as_mut().map(run))
 }
 
-/// This thread starts the file that the reports call `name`.
-pub(crate) fn begin_file(live: Option<&Arc<Live>>, name: &Path) {
+/// This thread starts the file that the reports call `name`, of `project`.
+pub(crate) fn begin_file(live: Option<&Arc<Live>>, name: &Path, project: &str) {
     let file = live.map(|live| File {
         live: live.clone(),
         name: name.to_string_lossy().into_owned(),
+        project: project.to_string(),
         first: false,
         held: Vec::new(),
         printed: HashMap::new(),
@@ -431,7 +433,7 @@ impl File {
             let colors = &file.live.colors;
             match file.live.kind {
                 Kind::Dot => human::dot(colors, test),
-                _ => human::verbose_test(colors, test, &file.name),
+                _ => human::verbose_test(colors, test, &file.name, &file.project),
             }
         });
     }

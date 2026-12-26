@@ -116,12 +116,37 @@ pub(crate) fn dot(c: &Colors, t: &TestCase) -> String {
     c.yellow("") + &icon
 }
 
+/// Vitest's formatProjectName: the name before that of a file.
+fn project_label(c: &Colors, project: &str) -> String {
+    if project.is_empty() {
+        return String::new();
+    }
+    if !c.on {
+        return format!("|{project}| ");
+    }
+    let paints = [
+        Colors::bg_yellow,
+        Colors::bg_cyan,
+        Colors::bg_green,
+        Colors::bg_magenta,
+    ];
+    let units = project.encode_utf16().enumerate();
+    let sum: usize = units.map(|(at, unit)| usize::from(unit) + at).sum();
+    let paint = paints[sum % paints.len()];
+    c.black(&paint(c, &format!(" {project} "))) + " "
+}
+
 /// The verbose reporter's line for a test of the file `name`, its errors' messages and its
 /// annotations.
-pub(crate) fn verbose_test(c: &Colors, t: &TestCase, name: &str) -> String {
+pub(crate) fn verbose_test(c: &Colors, t: &TestCase, name: &str, project: &str) -> String {
     let sep = c.dim(" > ");
     let path = test_path(t).split(" > ").collect::<Vec<_>>().join(&sep);
-    let mut out = format!(" {} {name}{sep}{path}{}\n", symbol(c, t), suffix(c, t));
+    let label = project_label(c, project);
+    let mut out = format!(
+        " {} {label}{name}{sep}{path}{}\n",
+        symbol(c, t),
+        suffix(c, t)
+    );
     if t.status == "failed" {
         for e in errors(t) {
             let message = if e.no_message {
@@ -398,7 +423,12 @@ fn module_line(c: &Colors, r: &FileResult, name: &str) -> String {
     } else {
         duration(c, r.dur_ms + r.waited_ms)
     };
-    format!(" {sym} {name} {}{state}{}{dur}\n", c.dim("("), c.dim(")"))
+    let label = project_label(c, &r.project);
+    format!(
+        " {sym} {label}{name} {}{state}{}{dur}\n",
+        c.dim("("),
+        c.dim(")")
+    )
 }
 
 /// The footer's Snapshots lines (vitest's renderSnapshotSummary over the files' results added
@@ -558,6 +588,8 @@ fn collect_failed_sections<'a>(
     let mut tests: Vec<FailedTask<'a>> = Vec::new();
     for r in res {
         let name = run.names[r.idx].to_string_lossy().to_string();
+        let label = project_label(c, &r.project);
+        let full = |path: &str| label.clone() + &full(&name, path);
         if r.failed_file && r.tests.is_empty() && r.suite_errors.is_empty() {
             let error = r.load_error_info.clone().unwrap_or_else(|| ErrorInfo {
                 name: "Error".into(),
@@ -565,17 +597,17 @@ fn collect_failed_sections<'a>(
                 ..Default::default()
             });
             suites.push((
-                format!("{name}{}", c.dim(&format!(" [ {name} ]"))),
+                format!("{label}{name}{}", c.dim(&format!(" [ {name} ]"))),
                 vec![error],
                 &[],
                 name.clone(),
             ));
         }
         for s in &r.suite_errors {
-            suites.push((full(&name, &s.name), s.errors.clone(), &[], name.clone()));
+            suites.push((full(&s.name), s.errors.clone(), &[], name.clone()));
         }
         for t in r.tests.iter().filter(|t| t.status == "failed") {
-            let task = full(&name, &test_path(t));
+            let task = full(&test_path(t));
             tests.push((task, errors(t), &t.annotations, name.clone()));
         }
     }

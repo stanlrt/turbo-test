@@ -109,7 +109,7 @@ fn an_output_that_is_ready_has_a_text_before_the_next_test() {
 #[test]
 fn a_second_attempt_prints_only_what_is_new() {
     let (live, written) = live(Kind::Dot);
-    begin_file(Some(&live), Path::new("pear.test.ts"));
+    begin_file(Some(&live), Path::new("pear.test.ts"), "");
     begin_attempt(false);
     log("ripe", "sweet\n", 1.0);
     finish("ripe", "passed");
@@ -141,7 +141,7 @@ fn a_raw_write_stays_behind_the_lines_before_it() {
     let mut output = slow(write);
     output.ready = |_, bytes| bytes < 5;
     let live = Live::new(Kind::Verbose, PLAIN, output);
-    begin_file(Some(&live), Path::new("pear.test.ts"));
+    begin_file(Some(&live), Path::new("pear.test.ts"), "");
     let direct = std::cell::Cell::new(0);
     let raw = |fd, text: &str| {
         let write = || {
@@ -164,13 +164,13 @@ fn a_raw_write_stays_behind_the_lines_before_it() {
         *written.lock().unwrap(),
         want.map(|(fd, text)| (fd, text.into()))
     );
-    begin_file(None, Path::new(""));
+    begin_file(None, Path::new(""), "");
 }
 
 #[test]
 fn writes_of_one_macrotask_are_one_entry() {
     let (live, written) = live(Kind::Verbose);
-    begin_file(Some(&live), Path::new("pear.test.ts"));
+    begin_file(Some(&live), Path::new("pear.test.ts"), "");
     assert!(log("a", "1\n", 1.0));
     assert!(!log("a", "2\n", 1.0));
     assert!(log("b", "3\n", 1.0));
@@ -188,13 +188,13 @@ fn writes_of_one_macrotask_are_one_entry() {
         text(&live, &written),
         format!("{head}a\n1\n2\n\n{line}{head}b\n3\n4\n\n{head}b\n5\n\n{head}b\n6\n\n")
     );
-    begin_file(None, Path::new(""));
+    begin_file(None, Path::new(""), "");
 }
 
 #[test]
 fn the_agent_prints_the_output_of_a_task_when_it_fails() {
     let (live, written) = live(Kind::Agent);
-    begin_file(Some(&live), Path::new("pear.test.ts"));
+    begin_file(Some(&live), Path::new("pear.test.ts"), "");
     log("", "file\n", 1.0);
     log("good", "quiet\n", 1.0);
     finish("good", "passed");
@@ -219,7 +219,7 @@ fn the_agent_prints_the_output_of_a_task_when_it_fails() {
 
 #[test]
 fn without_a_live_reporter_no_file_is_followed() {
-    begin_file(None, Path::new("pear.test.ts"));
+    begin_file(None, Path::new("pear.test.ts"), "");
     begin_attempt(false);
     flush_logs();
     assert!(with_file(|_| ()).is_none());
