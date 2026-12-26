@@ -80,6 +80,8 @@ struct Decoder {
     phase: Phase,
     request: bool,
     head: bool,
+    /// Bytes have come in since the last turn.
+    fed: bool,
 }
 impl Decoder {
     fn new(request: bool, head: bool) -> Self {
@@ -88,9 +90,11 @@ impl Decoder {
             phase: Phase::Headers,
             request,
             head,
+            fed: false,
         }
     }
     fn feed(&mut self, id: u64, data: &[u8], events: &mut Vec<Value>) -> Result<()> {
+        self.fed = true;
         self.input.extend_from_slice(data);
         if self.input.len() > 65536 {
             return Err(fail("HPE_HEADER_OVERFLOW", "HTTP framing exceeds 64 KiB"));
@@ -209,11 +213,15 @@ impl Decoder {
         self.data(id, self.input.len(), events)?;
         Ok(false)
     }
+    /// A client that has asked for nothing can go without an error.
+    fn unused(&self) -> bool {
+        self.request && self.input.is_empty() && matches!(self.phase, Phase::Headers)
+    }
     fn eof(&mut self, id: u64, events: &mut Vec<Value>) -> Result<()> {
         if matches!(self.phase, Phase::Eof) {
             self.end(id, events);
         }
-        if !matches!(self.phase, Phase::Done) {
+        if !matches!(self.phase, Phase::Done) && !self.unused() {
             return Err(fail(
                 "ECONNRESET",
                 "Socket closed before HTTP message completed",
@@ -395,6 +403,8 @@ struct Connection {
     sent: usize,
     finish: bool,
     pending_ack: bool,
+    /// The peer has ended its side.
+    ended: bool,
 }
 impl Connection {
     fn new(socket: impl Into<tls::Socket>, request: bool, head: bool) -> Result<Self> {
@@ -408,6 +418,7 @@ impl Connection {
             sent: 0,
             finish: false,
             pending_ack: false,
+            ended: false,
         })
     }
     fn write(&mut self, id: u64, events: &mut Vec<Value>) -> Result<bool> {
@@ -419,14 +430,32 @@ impl Connection {
         }
         Ok(self.finish && self.output.is_empty())
     }
-    fn defer_eof_for_ack(&self, was_pending: bool) -> bool {
-        was_pending && !self.pending_ack && !self.finish
+    /// Write, read, and tell whether the connection is over.
+    fn turn(&mut self, id: u64, events: &mut Vec<Value>) -> Result<bool> {
+        let was_pending = self.pending_ack;
+        if self.write(id, events)? {
+            return Ok(true);
+        }
+        if !self.read(id, events)? || self.defers_eof(was_pending) {
+            return Ok(false);
+        }
+        self.decoder.eof(id, events)?;
+        Ok(true)
+    }
+    fn defers_eof(&self, was_pending: bool) -> bool {
+        if self.pending_ack {
+            // a client that only ends its own side still gets what the program has written
+            return self.decoder.request;
+        }
+        // Let the guest consume the write acknowledgement before EOF removes its socket.
+        was_pending && !self.finish
     }
     fn flush(&mut self) -> Result<bool> {
         flush_output(&mut self.socket, &self.output, &mut self.sent)
     }
     fn read(&mut self, id: u64, events: &mut Vec<Value>) -> Result<bool> {
-        read_message(&mut self.socket, &mut self.decoder, id, events)
+        self.ended = read_message(&mut self.socket, &mut self.decoder, id, events)?;
+        Ok(self.ended)
     }
 }
 fn flush_output(writer: &mut impl Write, output: &[u8], sent: &mut usize) -> Result<bool> {
@@ -451,6 +480,7 @@ fn read_message(
     events: &mut Vec<Value>,
 ) -> Result<bool> {
     let mut bytes = [0; 16384];
+    decoder.fed = false;
     // Return to guest callbacks after at most one MiB, even on a continuously readable peer.
     for _ in 0..64 {
         if let Some(closed) = read_packet(reader, decoder, id, events, &mut bytes)? {
@@ -467,10 +497,10 @@ fn read_packet(
     bytes: &mut [u8],
 ) -> Result<Option<bool>> {
     match reader.read(bytes) {
-        Ok(0) => {
-            decoder.eof(id, events)?;
-            Ok(Some(true))
-        }
+        // As in Node, the end of a client's side comes a turn after its request: the program can
+        // have answered by then.
+        Ok(0) if decoder.request && decoder.fed => Ok(Some(false)),
+        Ok(0) => Ok(Some(true)),
         Ok(count) => {
             decoder.feed(id, &bytes[..count], events)?;
             Ok(None)
@@ -678,18 +708,8 @@ fn accept_with(
     }
 }
 fn poll_connection(id: u64, connection: &mut Connection, events: &mut Vec<Value>) -> bool {
-    let was_pending = connection.pending_ack;
-    let result = connection.write(id, events).and_then(|closed| {
-        if closed {
-            Ok(true)
-        } else {
-            connection.read(id, events)
-        }
-    });
-    match result {
+    match connection.turn(id, events) {
         Ok(false) => true,
-        // Let the guest consume the write acknowledgement before EOF removes its socket.
-        Ok(true) if connection.defer_eof_for_ack(was_pending) => true,
         Ok(true) => {
             events.push(json!({"kind":"close","id":id}));
             false
@@ -765,7 +785,12 @@ fn connection_descriptor(connection: &Connection) -> libc::pollfd {
     let writable = connection.sent < connection.output.len();
     libc::pollfd {
         fd: connection.socket.as_raw_fd(),
-        events: libc::POLLIN | if writable { libc::POLLOUT } else { 0 },
+        // an ended side is always readable, which must not hide that the other one is full
+        events: match (writable, connection.ended) {
+            (true, true) => libc::POLLOUT,
+            (true, false) => libc::POLLIN | libc::POLLOUT,
+            (false, _) => libc::POLLIN,
+        },
         revents: 0,
     }
 }

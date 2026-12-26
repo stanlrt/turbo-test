@@ -181,9 +181,13 @@ function __httpOutgoingClosed(connection, error) {
   if (!outgoing._transportFinished) outgoing.destroy(error);
   else __httpLater(() => { outgoing.closed = true; outgoing.emit('close'); });
 }
+// A request that the program has neither read to its end nor answered is aborted, also a complete one.
+function __httpUnanswered({ _connection: { server, outgoing }, readableEnded }) {
+  return Boolean(server) && !readableEnded && !outgoing.writableEnded;
+}
 function __httpIncomingClosed(incoming, error) {
   if (!incoming || incoming.destroyed) return;
-  if (!incoming.complete) { incoming.aborted = true; incoming.emit('aborted'); incoming.destroy(error || __streamError('ECONNRESET', 'Socket closed')); }
+  if (!incoming.complete || __httpUnanswered(incoming)) { incoming.aborted = true; incoming.emit('aborted'); incoming.destroy(error || __streamError('ECONNRESET', 'Socket closed')); }
   else __httpIncomingCompleteClose(incoming);
 }
 function __httpIncomingCompleteClose(incoming) {
