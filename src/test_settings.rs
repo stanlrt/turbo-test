@@ -72,6 +72,33 @@ fn seed_of_now() -> serde_json::Value {
     (now.unwrap_or_default().as_millis() as u64).into()
 }
 
+/// Where a config looks for tests, `include` and `exclude` left out.
+#[derive(Debug, Default, PartialEq)]
+pub struct Discovery {
+    /// The folder that is searched, from the config's own.
+    pub dir: Option<String>,
+    /// `includeSource`: the files that may have tests inside their source.
+    pub in_source: Vec<String>,
+    /// The files whose types Vitest checks.
+    pub type_tests: Vec<String>,
+}
+
+/// Vitest's default `typecheck.include`.
+const TYPE_TESTS: &str = "**/*.{test,spec}-d.{ts,tsx,js,jsx,mts,cts,mjs,cjs,mtsx,ctsx,mjsx,cjsx}";
+
+/// Read the [`Discovery`] of the config `text` (the file at `path`).
+pub fn discovery(text: &str, path: &Path) -> Result<Discovery, String> {
+    let named = |key: &&str| -> bool { text.contains(*key) };
+    if !["dir", "includeSource", "typecheck"].iter().any(named) {
+        return Ok(Discovery::default());
+    }
+    let discovery = with_reader(text, path, |reader| reader.discovery());
+    discovery.unwrap_or_else(|error| match named(&"includeSource") {
+        true => Err(error),
+        false => Ok(Discovery::default()),
+    })
+}
+
 /// Whether `test.globals` is `false`; a value that cannot be read is not.
 pub fn globals_off(text: &str, path: &Path) -> bool {
     let is_off = |reader: &Reader| {
@@ -123,6 +150,25 @@ impl<'a> Reader<'_, 'a> {
         Ok(settings)
     }
 
+    fn discovery(&self) -> Result<Discovery, String> {
+        let in_source = self.read("includeSource", VITE_READS, texts)?;
+        Ok(Discovery {
+            dir: self.read("dir", VITE_READS, string_value)?,
+            in_source: in_source.unwrap_or_default(),
+            type_tests: self.type_tests(),
+        })
+    }
+
+    fn type_tests(&self) -> Vec<String> {
+        let enabled = self.value("typecheck.enabled").ok().flatten();
+        if enabled.is_none_or(|it| truth(it, self.text) == Some(false)) {
+            return Vec::new();
+        }
+        let include = self.value("typecheck.include").ok().flatten();
+        let include = include.and_then(texts);
+        include.unwrap_or_else(|| vec![TYPE_TESTS.to_string()])
+    }
+
     /// The value of `test.<key>`; `None` when nothing in the file sets it.
     fn value(&self, key: &'static str) -> Result<Option<&'a Expression<'a>>, Gap> {
         let slot = self.config.setting(self.root, key);
@@ -143,8 +189,12 @@ impl<'a> Reader<'_, 'a> {
     /// A gap that can replace the values, when the file names the setting.
     fn may_set(&self, slot: &Slot<'a>, key: &'static str) -> Option<Gap> {
         let decides = slot.values.is_empty() || slot.gap_is_last;
-        slot.gap
-            .filter(|gap| decides && !gap.imported && self.config.names(key))
+        let is_common_word = key.contains('.') || matches!(key, "dir" | "env");
+        let named = || match is_common_word {
+            true => self.config.sets(key),
+            false => self.config.names(key),
+        };
+        slot.gap.filter(|gap| decides && !gap.imported && named())
     }
 
     /// The value of `test.<key>` as `known` reads it. One that it cannot read stops the run, with
@@ -271,6 +321,13 @@ fn pattern(value: &Expression) -> Option<(String, String)> {
         return Some((source, it.regex.flags.to_string().replace('g', "")));
     }
     string_value(value).map(|source| (source, String::new()))
+}
+
+/// The strings of a literal list.
+fn texts(value: &Expression) -> Option<Vec<String>> {
+    let list = literal_json(value)?;
+    let texts = list.as_array()?.iter();
+    texts.map(|it| it.as_str().map(String::from)).collect()
 }
 
 /// The truth of a scalar literal, `undefined`, `process.env.NAME`, `!` before one of these, and

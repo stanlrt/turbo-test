@@ -182,3 +182,24 @@ fn shuffle_is_a_boolean_or_an_object_and_a_seed_is_always_known() {
     let error = test("sequence: { shuffle: random() }").unwrap_err();
     assert!(error.contains("cannot read test.sequence.shuffle from the config"));
 }
+
+#[test]
+fn the_folder_and_the_other_test_files_of_a_config() {
+    let read = |options: &str| {
+        let source = format!("export default {{ test: {{ {options} }} }}");
+        discovery(&source, Path::new("vitest.config.ts"))
+    };
+    let all = read("dir: 'unit', includeSource: ['src/*.ts'], typecheck: { enabled: true }");
+    let expected = Discovery {
+        dir: Some("unit".into()),
+        in_source: vec!["src/*.ts".into()],
+        type_tests: vec![TYPE_TESTS.into()],
+    };
+    assert_eq!(all, Ok(expected));
+    assert_eq!(
+        read("typecheck: { include: ['a'] }"),
+        Ok(Discovery::default())
+    );
+    assert!(read("dir: folder()").is_err());
+    assert!(read("includeSource: sources()").is_err());
+}

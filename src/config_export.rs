@@ -583,6 +583,24 @@ impl<'s, 'a> Config<'s, 'a> {
         key.split('.').all(|key| self.names_part(key))
     }
 
+    /// Whether the file has a property of each name in the path `key`, or assigns one. (`names`
+    /// is for words that the file has for nothing else.)
+    pub fn sets(&self, key: &str) -> bool {
+        key.split('.').all(|key| self.sets_part(key))
+    }
+
+    fn sets_part(&self, key: &str) -> bool {
+        let is_process = |object: &Expression| matches!(object, Expression::Identifier(id) if id.name == "process");
+        self.semantic.nodes().iter().any(|node| match node.kind() {
+            AstKind::ObjectProperty(it) => it.key.static_name().as_deref() == Some(key),
+            AstKind::PropertyDefinition(it) => it.key.static_name().as_deref() == Some(key),
+            AstKind::StaticMemberExpression(it) => {
+                it.property.name == key && !is_process(&it.object)
+            }
+            _ => false,
+        })
+    }
+
     fn names_part(&self, key: &'static str) -> bool {
         let mut named = self.named.borrow_mut();
         *named.entry(key).or_insert_with(|| self.find_name(key))

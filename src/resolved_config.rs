@@ -202,6 +202,14 @@ impl Resolved {
     }
 }
 
+impl Resolved {
+    /// The files whose types Vitest checks.
+    pub fn type_tests(&self) -> Vec<PathBuf> {
+        let lists = self.projects.iter().map(|it| strings(&it.raw["typeTests"]));
+        lists.flatten().map(PathBuf::from).collect()
+    }
+}
+
 /// The project of `file` under the active resolved config. `None` when the run has no resolved
 /// config; a file outside every project of a resolved run is a hard error.
 pub fn project_for(file: &Path) -> Option<&'static Project> {

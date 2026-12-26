@@ -123,7 +123,9 @@ function serialiseProject(project, specs) {
   const test = project.config;
   const worker = project.serializedConfig ?? test;
   const vite = project.vite.config;
-  const files = specs.map((spec) => spec.moduleId ?? spec.filepath ?? spec[1] ?? spec);
+  const paths = (list) => list.map((spec) => spec.moduleId ?? spec.filepath ?? spec[1] ?? spec);
+  const isTypeTest = (spec) => spec.pool === "typescript";
+  const files = paths(specs.filter((spec) => !isTypeTest(spec)));
   // Plugins add conditions per environment (`configEnvironment`), which the top-level options lack.
   const client = vite.environments?.client?.resolve ?? vite.resolve;
   const ssr = vite.environments?.ssr?.resolve ?? vite.ssr?.resolve;
@@ -188,6 +190,7 @@ function serialiseProject(project, specs) {
     configFile: vite.configFile,
     ownPlugins: hasOwnPlugins(project),
     files,
+    typeTests: paths(specs.filter(isTypeTest)),
     snapshotPaths: snapshotPaths(files, worker),
   };
 }

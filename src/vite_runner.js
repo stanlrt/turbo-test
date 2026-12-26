@@ -220,7 +220,7 @@ const __viteRunner = ((Promise) => { // (a test can replace the global one)
   async function evaluate(node, reply, callstack) {
     const file = reply.file || reply.id;
     const meta = importMeta(file);
-    if (file === state.entry) Object.defineProperty(meta, 'vitest', { get: () => globalThis.__vitest_index__ });
+    if (file === state.entry) Object.defineProperty(meta, 'vitest', { get: () => globalThis.__nativeRequire(meta.dirname, 'vitest', true) });
     const exports = node.exports;
     let nextStack;
     const getStack = () => nextStack || (nextStack = callstack.length === 0 ? [reply.id] : callstack.concat(reply.id));

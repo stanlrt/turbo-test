@@ -252,8 +252,13 @@ fn vitest_patterns(start_dir: &Path, forced: Option<&Path>) -> Option<Patterns> 
         Some(ci) => &cfg.text[..ci],
         None => cfg.text.as_str(),
     };
-    let include = scan_string_array(scan_text, "include");
-    let exclude = scan_string_array(scan_text, "exclude");
+    // (the patterns of `typecheck` are of other files too)
+    let scan_text = match find_block(scan_text, "typecheck") {
+        Some(at) => format!("{}{}", &scan_text[..at], after_block(&scan_text[at..])),
+        None => scan_text.to_string(),
+    };
+    let include = scan_string_array(&scan_text, "include");
+    let exclude = scan_string_array(&scan_text, "exclude");
     Some(Patterns {
         root: cfg.dir,
         include,
@@ -422,11 +427,23 @@ fn vitest_coverage(start_dir: &Path, forced: Option<&Path>) -> Option<CoverageCf
 
 /// Byte offset of the `coverage` key whose value is an object (`coverage\s*:\s*\{`).
 fn find_coverage_block(text: &str) -> Option<usize> {
+    find_block(text, "coverage")
+}
+
+/// What follows the object that `text` starts with (`key: { … }`).
+fn after_block(text: &str) -> &str {
+    let open = text.find('{');
+    let end = open.and_then(|open| balanced_block_end(text, open));
+    end.map_or("", |(_, end)| &text[end + 1..])
+}
+
+/// Byte offset of `key` where its value is an object.
+fn find_block(text: &str, key: &str) -> Option<usize> {
     let b = text.as_bytes();
     let mut from = 0usize;
-    while let Some(rel) = text[from..].find("coverage") {
+    while let Some(rel) = text[from..].find(key) {
         let at = from + rel;
-        let after = at + "coverage".len();
+        let after = at + key.len();
         let i = skip_ws(b, after);
         if i < b.len() && b[i] == b':' {
             let i = skip_ws(b, i + 1);
@@ -1398,13 +1415,44 @@ fn discover(cwd: &Path, forced_config: Option<&Path>) -> Vec<PathBuf> {
 
 #[cfg(test)]
 fn discover_checked(cwd: &Path, forced_config: Option<&Path>) -> Result<Vec<PathBuf>, String> {
-    discover_checked_mode(cwd, forced_config, false)
+    let found = discover_checked_mode(cwd, forced_config, false, false)?;
+    Ok(found.files)
 }
+
+/// The files that a config selects.
+#[derive(Default)]
+struct Found {
+    files: Vec<PathBuf>,
+    /// Those whose types Vitest checks.
+    type_tests: Vec<PathBuf>,
+}
+
+/// `test.dir`, `test.includeSource` and `test.typecheck` of the Vitest config that governs `cwd`.
+fn config_discovery(
+    cwd: &Path,
+    forced: Option<&Path>,
+) -> Result<crate::test_settings::Discovery, String> {
+    let config = find_config(cwd, forced);
+    let source = config
+        .as_ref()
+        .and_then(|it| Some((it.source.as_deref()?, it.text.as_str())));
+    source.map_or_else(
+        || Ok(Default::default()),
+        |(path, text)| crate::test_settings::discovery(text, path),
+    )
+}
+
+/// Whether the file has tests inside its source, as Vitest looks for them.
+fn has_source_tests(file: &Path) -> bool {
+    std::fs::read_to_string(file).is_ok_and(|text| text.contains("import.meta.vitest"))
+}
+
 fn discover_checked_mode(
     cwd: &Path,
     forced_config: Option<&Path>,
     benchmark: bool,
-) -> Result<Vec<PathBuf>, String> {
+    dir_given: bool,
+) -> Result<Found, String> {
     let jest_config = (!benchmark)
         .then(|| discovery_jest_config(cwd, forced_config))
         .flatten();
@@ -1413,7 +1461,15 @@ fn discover_checked_mode(
         .then(|| vitest_patterns(cwd, forced_config))
         .flatten();
     let jest = jest_config.as_ref().map(JestDiscovery::new).transpose()?;
+    let more = match pats {
+        Some(_) if !benchmark => config_discovery(cwd, forced_config)?,
+        _ => Default::default(),
+    };
     let base = pats.as_ref().map_or(cwd, |p| p.root.as_path());
+    let dir = more.dir.as_ref().filter(|_| !dir_given);
+    let dir = dir.map(|dir| crate::runner::normalize_path(&base.join(dir)));
+    let base = dir.as_deref().unwrap_or(base);
+    let start = if cwd.starts_with(base) { cwd } else { base };
     let benchmark_globs = find_config(cwd, forced_config)
         .and_then(|config| scan_braced(&config.text, "benchmark"))
         .and_then(|block| scan_string_array(&block, "include"))
@@ -1438,23 +1494,32 @@ fn discover_checked_mode(
     let prune = |d: &Path| excludes_dir(&exclude, &rel(d));
     let roots = jest.as_ref().map(|j| j.roots.as_slice());
     let mut all = Vec::new();
-    for root in walk_roots(cwd, roots) {
-        walk(
-            root,
-            &mut all,
-            &|name| discovery_candidate(name, include, jest.as_ref()),
-            &prune,
-        );
+    let candidate = |name: &str| discovery_candidate(name, include, jest.as_ref());
+    let any = !more.in_source.is_empty() || !more.type_tests.is_empty();
+    for root in walk_roots(start, roots) {
+        walk(root, &mut all, &|name| any || candidate(name), &prune);
     }
-    let mut selected = Vec::new();
+    let listed = |rel: &str, globs: &[String]| {
+        let matches = |globs: &[String]| globs.iter().any(|glob| glob_matches(glob, rel));
+        matches(globs) && !matches(&exclude)
+    };
+    let mut found = Found::default();
     for file in all {
-        if discovery_accepts(&file, &rel(&file), include, &exclude, jest.as_ref())? {
-            selected.push(file);
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        let rel = rel(&file);
+        if listed(&rel, &more.type_tests) {
+            found.type_tests.push(file.clone());
+        }
+        let accepted =
+            candidate(&name) && discovery_accepts(&file, &rel, include, &exclude, jest.as_ref())?;
+        if accepted || listed(&rel, &more.in_source) && has_source_tests(&file) {
+            found.files.push(file);
         }
     }
-    selected.sort();
-    selected.dedup();
-    Ok(selected)
+    found.files.sort();
+    found.files.dedup();
+    found.type_tests.sort();
+    Ok(found)
 }
 
 fn discovery_candidate(
@@ -2729,7 +2794,8 @@ fn plan_files(
                 outcome: Err(1),
             };
         }
-        Ok(files)
+        let type_tests = resolved.type_tests();
+        Ok(Found { files, type_tests })
     } else {
         if let Err(error) = push_config_literals(&cwd, forced.as_deref(), &mut forward, &mut env) {
             return Plan {
@@ -2740,14 +2806,15 @@ fn plan_files(
         }
         config_env(&opts, proc_cwd, &cwd, forced.as_deref(), &mut env);
         config_forward(&cwd, forced.as_deref(), &mut forward);
-        discover_checked_mode(&cwd, forced.as_deref(), benchmark)
+        let dir_given = opts.root != opts.name_root;
+        discover_checked_mode(&cwd, forced.as_deref(), benchmark, dir_given)
     };
 
     // Resolve the test file set: the discovered files, named relative to the process cwd as
     // vitest's (root-relative) names. Positional arguments are filters, as vitest's: the
     // discovered files whose root-relative path contains one (directories and file paths alike).
     let discovered = match discovered {
-        Ok(files) => files,
+        Ok(found) => found,
         Err(error) => {
             messages.push(format!("turbo-test: {error}"));
             return Plan {
@@ -2757,11 +2824,18 @@ fn plan_files(
             };
         }
     };
-    let mut test_files: Vec<PathBuf> = discovered
-        .into_iter()
-        .filter(|t| files.is_empty() || files.iter().any(|f| filter_matches(&cwd, proc_cwd, f, t)))
-        .map(|t| t.strip_prefix(proc_cwd).map(Path::to_path_buf).unwrap_or(t))
-        .collect();
+    let chosen = |list: Vec<PathBuf>| -> Vec<PathBuf> {
+        list.into_iter()
+            .filter(|t| {
+                files.is_empty() || files.iter().any(|f| filter_matches(&cwd, proc_cwd, f, t))
+            })
+            .map(|t| t.strip_prefix(proc_cwd).map(Path::to_path_buf).unwrap_or(t))
+            .collect()
+    };
+    let mut test_files = chosen(discovered.files);
+    if let Some(note) = unchecked_types(&chosen(discovered.type_tests)) {
+        env.push((crate::cli::END_NOTES_ENV, note));
+    }
     if test_files.is_empty() {
         // vitest: exit 1 (0 with --passWithNoTests), the filters, include and exclude
         let code = i32::from(!opts.pass_with_no_tests);
@@ -2815,6 +2889,20 @@ fn plan_files(
         messages,
         outcome: Ok(out),
     }
+}
+
+/// What a run says at its end about the files whose types are not checked.
+fn unchecked_types(files: &[PathBuf]) -> Option<String> {
+    const SHOWN: usize = 5;
+    let names = files
+        .iter()
+        .take(SHOWN)
+        .map(|file| file.display().to_string());
+    let mut names = names.collect::<Vec<_>>().join(", ");
+    if files.len() > SHOWN {
+        names.push_str(&format!(" and {} more", files.len() - SHOWN));
+    }
+    (!files.is_empty()).then(|| format!("turbo-test: warning: test.typecheck is enabled in the config, and this runner does not check types. Not checked: {names}. Check them with `vitest run --typecheck.only`"))
 }
 
 fn filter_git_changes(

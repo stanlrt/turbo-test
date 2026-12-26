@@ -2344,19 +2344,15 @@ globalThis.__ttFillImportMeta = (m, filename, nodeUrl) => {
   __ttMetas.set(nodeUrl || filename, m);
   return __ttMetaVitest(m, filename);
 };
-// the test file's `vitest` (its import.meta can be made before the file is the current one: the
-// entry's vi.mock prepass)
+// the test file's `vitest`, for tests inside a source file
 const __ttMetaVitest = (m, filename) => {
-  if (filename === globalThis.__ttFile && !Object.prototype.hasOwnProperty.call(m, 'vitest')) {
+  if (filename === globalThis.__ttEntryFile && !Object.prototype.hasOwnProperty.call(m, 'vitest')) {
     Object.defineProperty(m, 'vitest', { get: () => globalThis.__nativeRequire(m.dirname, 'vitest', true) });
   }
   return m;
 };
 const __ttMetas = new Map();
 globalThis.__ttImportMeta = (filename, nodeUrl) => __ttMetaVitest(__ttMetas.get(nodeUrl || filename) || globalThis.__ttFillImportMeta({}, filename, nodeUrl), filename);
-// the runner names the test file once it is loaded: its import.meta, made while loading, gets
-// `vitest` then
-globalThis.__ttMetaOfTestFile = () => { const m = __ttMetas.get(globalThis.__ttFile); if (m) __ttMetaVitest(m, globalThis.__ttFile); };
 // Rust gives [interface, address] pairs in the system's order.
 function __networkInterfaces() {
   const interfaces = {};

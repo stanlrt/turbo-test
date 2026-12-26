@@ -2134,6 +2134,8 @@ fn set_file_env(scope: &mut v8::PinScope, file: &Path) {
     if env.as_deref() == Some("edge-runtime") {
         run_js(scope, include_str!("runtime_edge.js"));
     }
+    let entry = json_string(&file.to_string_lossy());
+    run_js(scope, &format!("globalThis.__ttEntryFile = {entry};"));
     if let Some(project) = crate::resolved_config::project_for(file) {
         let vars = serde_json::Value::Object(
             project
@@ -17750,7 +17752,7 @@ fn set_test_file_globals(scope: &mut v8::PinScope, entry_abs: &Path) {
             .unwrap_or_default();
         let snapshot = crate::resolved_config::snapshot_path(entry_abs).unwrap_or_default();
         let js = format!(
-            "globalThis.__ttSnapshotPath = {}; globalThis.__ttFile = {:?}; globalThis.__ttFileName = {}; globalThis.__ttMetaOfTestFile?.();",
+            "globalThis.__ttSnapshotPath = {}; globalThis.__ttFile = {:?}; globalThis.__ttFileName = {};",
             json_string(&snapshot.to_string_lossy()),
             entry_abs.to_string_lossy(),
             json_string(&task_file_name(entry_abs, &root))

@@ -369,6 +369,9 @@ pub fn parse_args<I: IntoIterator<Item = String>>(argv: I, default_jobs: usize) 
     o
 }
 
+/// What the run says at its end, after the report.
+pub const END_NOTES_ENV: &str = "TURBO_END_NOTES";
+
 /// Env var carrying vitest's `strictTags` (`0` = tags the config does not define are allowed).
 pub(crate) const STRICT_TAGS_ENV: &str = "TURBO_TEST_STRICT_TAGS";
 /// `--testNamePattern` or `test.testNamePattern`, and the flags of the latter.
@@ -2580,6 +2583,9 @@ fn run_prepared(opts: Options) -> i32 {
     let node_profile = crate::vite_host::profile_summary();
     crate::perf_profile::report(node_profile.as_deref());
     crate::vite_host::shutdown();
+    if let Ok(notes) = std::env::var(END_NOTES_ENV) {
+        write_stderr(&format!("\n{notes}\n"));
+    }
     code
 }
 

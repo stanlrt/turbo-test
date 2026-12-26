@@ -588,3 +588,98 @@ it('b', async () => { await expect('text').toMatchFileSnapshot('b.txt') })
     assert_eq!(stopped.code, Some(1), "{}", stopped.all());
     assert!(stopped.all().contains(message), "{}", stopped.all());
 }
+
+#[test]
+fn dir_of_the_config_is_the_folder_with_the_tests() {
+    let config = "export default { test: { dir: './unit', include: ['*.test.ts'] } }\n";
+    let test = "import { it } from 'vitest'\nit('a', () => {})\n";
+    let files = [
+        ("top.test.ts", test),
+        ("unit/one.test.ts", test),
+        ("unit/deep/two.test.ts", test),
+        ("other/three.test.ts", test),
+    ];
+    let p = project("dir", config, &files);
+    for mode in MODES {
+        assert_eq!(
+            outcome(&p, mode, &[], &[]).1,
+            ["one.test.ts: a=passed"],
+            "{mode}"
+        );
+    }
+}
+
+const IN_SOURCE: &str = "export const add = (a: number, b: number) => a + b
+if (import.meta.vitest) {
+  const { expect, it } = import.meta.vitest
+  it('adds', () => expect(add(1, 2)).toBe(4))
+}
+";
+
+#[test]
+fn include_source_of_the_config_runs_the_tests_inside_the_source() {
+    let config = "export default { test: { includeSource: ['src/**/*.ts'] } }\n";
+    let test = "import { expect, it } from 'vitest'
+import { add } from './src/add'
+it('a', () => expect(add(1, 2)).toBe(3))
+";
+    let files = [
+        ("a.test.ts", test),
+        ("src/add.ts", IN_SOURCE),
+        ("src/none.ts", "export const none = 0\n"),
+    ];
+    let p = project("in-source", config, &files);
+    // (what the source of `add` registers is not a test of `a.test.ts`)
+    let expected = ["a.test.ts: a=passed", "add.ts: adds=failed"];
+    for mode in MODES {
+        for env in [&[][..], &[("TURBO_REUSE_ISOLATE", "1")]] {
+            let all = outcome(&p, mode, &["--jobs", "1"], env);
+            assert_eq!(
+                (all.0, all.1),
+                (1, expected.map(String::from).to_vec()),
+                "{mode} {env:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_run_says_which_types_it_does_not_check() {
+    let types = "import { expectTypeOf, it } from 'vitest'
+it('type', () => expectTypeOf(1).toBeString())
+";
+    let test = "import { it } from 'vitest'\nit('a', () => {})\n";
+    let files = [
+        ("a.test.ts", test),
+        ("a.test-d.ts", types),
+        ("types/b.ts", types),
+    ];
+    let enabled = "typecheck: { enabled: true }";
+    let own = "typecheck: { enabled: true, include: ['types/*.ts'] }";
+    let off = "typecheck: { include: ['types/*.ts'] }";
+    for (name, options, unchecked) in [
+        ("types", enabled, Some("Not checked: a.test-d.ts.")),
+        ("types-own", own, Some("Not checked: types/b.ts.")),
+        ("types-off", off, None),
+    ] {
+        let p = project(
+            name,
+            &format!("export default {{ test: {{ {options} }} }}\n"),
+            &files,
+        );
+        for mode in MODES {
+            assert_eq!(
+                outcome(&p, mode, &[], &[]),
+                (0, vec!["a.test.ts: a=passed".into()]),
+                "{mode} {name}"
+            );
+            let text = run(&p, mode, &[], &[]).all();
+            let warned = text.contains("test.typecheck is enabled in the config");
+            assert_eq!(warned, unchecked.is_some(), "{mode} {name} {text}");
+            assert!(
+                text.contains(unchecked.unwrap_or_default()),
+                "{mode} {name} {text}"
+            );
+        }
+    }
+}
