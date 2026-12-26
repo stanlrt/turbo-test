@@ -521,7 +521,7 @@ const __viteRunner = ((Promise) => { // (a test can replace the global one)
     state.env = env;
     state.entry = entry;
     state.viteDebug = !!globalThis.process.env.TURBO_VITE_DEBUG;
-    install(globalThis.vi);
+    install(globalThis.__ttVi());
     // Vitest's transform reads `globalThis.__vitest_worker__?.metaEnv ?? import.meta.env`
     // (its worker state's import.meta.env proxy over process.env).
     const worker = globalThis.__vitest_worker__ || (globalThis.__vitest_worker__ = {});

@@ -74,3 +74,24 @@ test('globals are not injected', () => {
         r.all()
     );
 }
+
+/// The API of `@jest/globals` works without the globals too, also what uses more of it.
+#[test]
+fn jest_inject_globals_false_keeps_each() {
+    let p = Project::new("jest-noinject-each");
+    base_jest(&p);
+    p.file(
+        "jest.config.js",
+        "module.exports = { testEnvironment: 'node', injectGlobals: false };\n",
+    );
+    p.file(
+        "a.test.js",
+        r#"
+const { describe, expect, it } = require('@jest/globals');
+it.each([1, 2])('test %i', (n) => { expect(n).toBeGreaterThan(0); });
+describe.each([1])('suite %i', () => { it('inner', () => {}); });
+"#,
+    );
+    let r = turbo_test(&p.dir, &["--reporter", "json", "--jobs", "1"], &[]);
+    assert_eq!(counts(&r), (3, 0), "{}", r.all());
+}

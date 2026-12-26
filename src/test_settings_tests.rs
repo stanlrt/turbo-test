@@ -121,3 +121,19 @@ fn a_retry_is_a_count() {
     let error = test("retry: { count: 2, delay: 50 }").unwrap_err();
     assert_eq!(error, RETRY_OPTIONS);
 }
+
+#[test]
+fn only_an_explicit_false_turns_the_globals_off() {
+    for (options, off) in [
+        ("globals: false", true),
+        ("globals: true", false),
+        ("globals: undefined", false),
+        ("globals: useGlobals()", false),
+        ("coverage: { globals: false }", false),
+        ("", false),
+    ] {
+        let source = format!("export default {{ test: {{ {options} }} }}");
+        let read = globals_off(&source, Path::new("vitest.config.ts"));
+        assert_eq!(read, off, "{options}");
+    }
+}

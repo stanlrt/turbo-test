@@ -2219,6 +2219,7 @@ fn every_accepted_flag_is_handled_by_the_launcher_or_the_runner() {
             changed: None,
             since_last_run: false,
             isolate: None,
+            globals: false,
             pass_with_no_tests: false,
         };
         let launcher = launcher_flag(flag, &mut opts, &mut || None);

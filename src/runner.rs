@@ -3115,6 +3115,8 @@ struct RunConfig {
 static GLOBAL_SELECTION: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
 static GLOBAL_WORKERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
 
+/// The selected Vitest config has an explicit `globals: false`.
+static GLOBALS_OFF: std::sync::OnceLock<()> = std::sync::OnceLock::new();
 static SELECTED_RUN_CONFIG: std::sync::OnceLock<Arc<RunConfig>> = std::sync::OnceLock::new();
 
 // Only this invocation's plan selects a config; inherited internal env cannot select a child run.
@@ -3143,6 +3145,9 @@ pub(crate) fn configure_run_config(env: &[(&str, String)]) -> Result<(), String>
     config.allow_nested_jest = env
         .iter()
         .any(|(key, value)| *key == "TURBO_RUN_CONFIG_NESTED_JEST" && value == "1");
+    if !jest && crate::test_settings::globals_off(&config.text, Path::new(path)) {
+        let _ = GLOBALS_OFF.set(());
+    }
     let _ = SELECTED_RUN_CONFIG.set(Arc::new(config));
     Ok(())
 }
@@ -3889,7 +3894,7 @@ fn apply_hoisted_unmocks(scope: &mut v8::PinScope, src: &str, mocks: &[(String, 
     for (spec, _) in crate::mock_scope::mock_calls(src, &["vi.unmock"]).unwrap_or_default() {
         if !mocks.iter().any(|(mocked, _)| *mocked == spec) {
             let spec = js_string_literal(&spec);
-            run_js(scope, &format!("globalThis.vi.unmock({spec});"));
+            run_js(scope, &format!("globalThis.__ttVi().unmock({spec});"));
         }
     }
 }
@@ -16465,13 +16470,34 @@ fn apply_runtime_config(scope: &mut v8::PinScope, entry_abs: &Path) {
 }
 
 fn jest_inject_globals_false(entry: &Path) -> bool {
-    // Vitest `globals: false` keeps the runtime's globals: the runtime's own functions read them
-    // (`it.each` registers through the global `it`), so removing them breaks the vitest module.
     if crate::resolved_config::project_for(entry).is_some() {
         return false;
     }
     nearest_jest_config(entry.parent().unwrap_or(entry))
         .is_some_and(|config| config_is_false(&config.text, "injectGlobals"))
+}
+
+/// Whether `test.globals` of the file's config is an explicit `false`, without `--globals`.
+fn vitest_globals_off(entry: &Path) -> bool {
+    if std::env::var_os("TURBO_TEST_GLOBALS").is_some() {
+        return false;
+    }
+    if let Some(project) = crate::resolved_config::project_for(entry) {
+        return project.raw["globalsOff"] == true;
+    }
+    GLOBALS_OFF.get().is_some() && selected_run_config_for(entry).is_some_and(|config| !config.jest)
+}
+
+/// Hide the framework's globals from a file whose config asks for that. (Vitest's default, too: only
+/// a config that says so changes something here, because suites rely on the globals.)
+/// Before the setup files, which can set globals of the same names for all files of the isolate.
+fn hide_globals(scope: &mut v8::PinScope, entry: &Path, first_file: bool) {
+    if jest_inject_globals_false(entry) {
+        remove_framework_globals(scope);
+    } else if first_file && vitest_globals_off(entry) {
+        ensure_vitest_builtin(scope);
+        run_js(scope, "globalThis.__ttHideGlobals();");
+    }
 }
 
 fn remove_framework_globals(scope: &mut v8::PinScope) {
@@ -16785,6 +16811,7 @@ fn run_vite_file(
     entry_abs: &Path,
 ) -> Result<TestReport, String> {
     apply_runtime_config(scope, entry_abs);
+    hide_globals(scope, entry_abs, true);
     set_file_tags(scope, entry_abs)?;
     run_js(scope, "globalThis.__ttTurnBetweenTasks = true;");
     let (project, vite_environment) = vite_env_for(entry_abs)?;
@@ -16908,9 +16935,7 @@ fn prepare_fresh_env(
     set_file_tags(scope, entry_abs)?;
     crate::plugin_matchers::install(scope)?;
     crate::plugin_canvas_axe::install(scope)?;
-    if jest_inject_globals_false(entry_abs) {
-        remove_framework_globals(scope);
-    }
+    hide_globals(scope, entry_abs, true);
     // 0a½. jest `setupFiles` (pre-framework, turbo-test#344): run with framework globals hidden.
     run_jest_early_setup(scope, plan)?;
     // 0b–0c: project setup files, then snapshot serializers.
@@ -17216,9 +17241,7 @@ fn run_test_file_reused(entry_abs: &Path, plan: &EntryPlan) -> Result<TestReport
         // the config's runtime settings for this file (zeroDelayTimers, fakeTimers, mock / stub
         // switches), as the fresh path applies them; the reset above restored the defaults
         apply_runtime_config(scope, entry_abs);
-        if jest_inject_globals_false(entry_abs) {
-            remove_framework_globals(scope);
-        }
+        hide_globals(scope, entry_abs, first_file);
         // __cwd: the test's project root (nearest package.json outside node_modules).
         set_project_cwd(scope, entry_abs);
         let setup_us = setup_start.elapsed().as_secs_f64() * 1_000_000.0;

@@ -964,6 +964,17 @@ const __epochOf = (t) => (t == null ? 0 : typeof t === 'number' ? t : t instance
 const __ttConfigDefaults = () => ({ expect: {}, dangerouslyIgnoreUnhandledErrors: false, fakeTimers: { loopLimit: 10000, shouldClearNativeTimers: true }, get clearMocks() { return !globalThis.__ttJestProject; }, set clearMocks(value) { Object.defineProperty(this, 'clearMocks', {value,writable:true,enumerable:true,configurable:true}); }, mockReset: false, restoreMocks: false, unstubEnvs: false, unstubGlobals: false });
 let __ttConfig = __ttConfigDefaults();
 let __ttConfigSaved = null;
+// An explicit `globals: false` hides Vitest's globals from the file: the runtime uses these.
+const __GLOBAL_APIS = ['suite', 'test', 'describe', 'it', 'chai', 'expect', 'assert', 'expectTypeOf', 'assertType', 'vitest', 'vi', 'beforeAll', 'afterAll', 'beforeEach', 'afterEach', 'onTestFinished', 'onTestFailed', 'aroundEach', 'aroundAll', 'jest'];
+let __hiddenApis = null;
+const __vi = () => __hiddenApis?.vi ?? globalThis.vi;
+const __expect = () => __hiddenApis?.expect ?? globalThis.expect;
+globalThis.__ttVi = __vi;
+globalThis.__ttExpect = __expect;
+globalThis.__ttHideGlobals = () => {
+  __hiddenApis ??= { vi: globalThis.vi, expect: globalThis.expect };
+  for (const name of __GLOBAL_APIS) delete globalThis[name];
+};
 // Under isolate reuse the worker's config once its setup files ran (__ttCaptureConfigBaseline):
 // vitest `isolate: false` re-runs the setup files per file, so their vi.setConfig holds for each.
 let __ttConfigBaseline = null;
@@ -1001,7 +1012,7 @@ globalThis.__ttRestoreFramework = () => {
 };
 // vitest's clearModuleMocks (onBeforeTryTask): before each attempt of a test, its beforeEach too
 function __clearModuleMocks() {
-  const vi = globalThis.vi;
+  const vi = __vi();
   if (__ttConfig.restoreMocks) vi.restoreAllMocks();
   if (__ttConfig.mockReset) vi.resetAllMocks();
   if (__ttConfig.clearMocks) vi.clearAllMocks();
@@ -6503,7 +6514,7 @@ globalThis.expect.addSnapshotSerializer = (plugin) => { __snapSerializers.unshif
 // expect.addSnapshotSerializer: a pretty-format plugin every later snapshot uses (turbo-test#162),
 // added with chai's addMethod as vitest adds it
 __cu.addMethod(globalThis.expect, 'addSnapshotSerializer', (plugin) => { __snapSerializers.unshift(plugin); });
-globalThis.expect.soft = (actual, message) => { const assertion = globalThis.expect(actual, message); __cu.flag(assertion, 'soft', true); return assertion; };
+globalThis.expect.soft = (actual, message) => { const assertion = __expect()(actual, message); __cu.flag(assertion, 'soft', true); return assertion; };
 // vitest adds these with chai's addMethod (on chai.expect, then copied): called on `expect`, they
 // leave chai's `__flags` on it
 for (const [name, make] of Object.entries({
@@ -7274,7 +7285,7 @@ function __ttRegisterMockNow(dir, spec, exports, key) {
   // An error stand-in replaces (never merges into) a module already registered under this
   // isolate; a later working factory for the same spec replaces the stand-in the same way.
   if (__ttMockErrors.has(exports) || __ttMockErrorSpecs.has(key)) {
-    globalThis.vi.unmock(spec);
+    __vi().unmock(spec);
     if (__ttMockErrors.has(exports)) __ttMockErrorSpecs.add(key); else __ttMockErrorSpecs.delete(key);
   }
   try { globalThis.__ttRegisterMock(dir, String(spec), exports); return true; } catch (e) { return false; }
@@ -8176,7 +8187,7 @@ function __jestSpyImplementation(original) {
 function __viSpyOn(obj, key, accessor, jestMode = false) {
   const { isNs, descObj, desc, accessType, ssr, original, originalImpl } = __viSpyLookup(obj, key, accessor);
   __viSpyOnCheck(originalImpl, accessType, original);
-  if (globalThis.vi.isMockFunction(originalImpl)) return originalImpl;
+  if (__vi().isMockFunction(originalImpl)) return originalImpl;
   const reassign = (cb) => __viSpyReassign(obj, key, isNs, desc, accessType, cb);
   const restore = () => {
     if (!isNs && descObj !== obj) Reflect.deleteProperty(obj, key);
@@ -8190,7 +8201,7 @@ function __viSpyOn(obj, key, accessor, jestMode = false) {
 }
 globalThis.vi = {
   // a mock given a mock is that mock (vitest)
-  fn: (impl) => (impl != null && globalThis.vi.isMockFunction(impl) ? impl : __trackSpy(makeSpy(impl, { resetTo: impl }))),
+  fn: (impl) => (impl != null && __vi().isMockFunction(impl) ? impl : __trackSpy(makeSpy(impl, { resetTo: impl }))),
   // @vitest/spy's spyOn: `accessor` 'get' / 'set' spies on an accessor; a getter holding a
   // function (a live re-export) is spied through it; the original descriptor comes back on
   // restore (a method found on a prototype is deleted from the object again)
@@ -8205,25 +8216,25 @@ globalThis.vi = {
     __viPath('doMock', spec);
     __ttMock(spec, __viMockFactory(factory), true, true);
     const r = {}, dir = __ttMockDir();
-    if (Symbol.dispose) r[Symbol.dispose] = () => __ttInDir(dir, () => globalThis.vi.unmock(spec));
+    if (Symbol.dispose) r[Symbol.dispose] = () => __ttInDir(dir, () => __vi().unmock(spec));
     return r;
   },
-  doUnmock: (spec) => { __viPath('doUnmock', spec); globalThis.vi.unmock(spec); },
+  doUnmock: (spec) => { __viPath('doUnmock', spec); __vi().unmock(spec); },
   dynamicImportSettled: () => __ttImportsSettled(),
-  clearAllMocks: () => { __eachSpy((s) => s.mockClear()); return globalThis.vi; },
-  resetAllMocks: () => { __eachSpy((s) => s.mockReset()); return globalThis.vi; },
+  clearAllMocks: () => { __eachSpy((s) => s.mockClear()); return __vi(); },
+  resetAllMocks: () => { __eachSpy((s) => s.mockReset()); return __vi(); },
   // vitest 4: puts back what vi.spyOn replaced (each once); vi.fn() mocks keep their state
   restoreAllMocks: () => {
     for (const restore of __mockRestores) restore();
     __mockRestores.clear();
-    return globalThis.vi;
+    return __vi();
   },
   // the global's own descriptor comes back on unstubAllGlobals (none: it is deleted)
   stubGlobal: (k, v) => {
     const m = globalThis.__stubbedGlobals || (globalThis.__stubbedGlobals = new Map());
     if (!m.has(k)) m.set(k, Object.getOwnPropertyDescriptor(globalThis, k));
     Object.defineProperty(globalThis, k, { value: v, writable: true, configurable: true, enumerable: true });
-    return globalThis.vi;
+    return __vi();
   },
   // import.meta.env (process.env): a string, DEV / PROD / SSR as '1' / '', undefined deletes
   stubEnv: (k, v) => {
@@ -8233,7 +8244,7 @@ globalThis.vi = {
     if (v === undefined) delete env[k];
     else if (__ttMetaBool.includes(k)) env[k] = v ? '1' : '';
     else env[k] = String(v);
-    return globalThis.vi;
+    return __vi();
   },
   isMockFunction: (f) => typeof f === 'function' && f._isMockFunction === true,
   // fake timers
@@ -8242,8 +8253,8 @@ globalThis.vi = {
   // timer function, Date, performance, process.hrtime). The fake set carries `.clock`, so
   // @testing-library's jestFakeTimersAreEnabled() drives jest.advanceTimersByTime().
   // the config's `fakeTimers` (test.fakeTimers / vi.setConfig) with `cfg` over it (turbo-test#180)
-  useFakeTimers: (cfg) => { __installFake(cfg ? Object.assign({}, __ttConfig.fakeTimers, cfg) : __ttConfig.fakeTimers); return globalThis.vi; },
-  useRealTimers: () => { __uninstallFake(); return globalThis.vi; },
+  useFakeTimers: (cfg) => { __installFake(cfg ? Object.assign({}, __ttConfig.fakeTimers, cfg) : __ttConfig.fakeTimers); return __vi(); },
+  useRealTimers: () => { __uninstallFake(); return __vi(); },
   isFakeTimers: () => __loop.fake,
   setSystemTime: (t) => {
     const ms = t instanceof __loop.RealDate ? t.getTime()
@@ -8256,26 +8267,26 @@ globalThis.vi = {
     if (!__loop.fake || __loop.faked.has('Date')) __installFakeDate();
     if (!__loop.fake) __loop.dateMocked = true;
     __v5SyncTemporalClock();
-    return globalThis.vi;
+    return __vi();
   },
   // the fake clock's time, the time vi.setSystemTime mocked Date to without fake timers, or null
   getMockedSystemTime: () => (__loop.fake || __loop.dateMocked ? new __loop.RealDate(__loop.systemTime + __loop.fnow) : null),
   waitFor: (fn, opts) => __waitFor(fn, opts),
   waitUntil: (fn, opts) => __waitUntil(fn, opts),
   // each throws vitest's error without fake timers (turbo-test#171; the async ones reject)
-  advanceTimersByTime: (ms) => { __checkFake(); __loop.advance(ms); return globalThis.vi; },
-  advanceTimersByTimeAsync: async (ms) => { __checkFake(); await __loop.advanceAsync(ms); return globalThis.vi; },
-  advanceTimersToNextTimer: () => { __checkFake(); __loop.toNext(); return globalThis.vi; },
-  advanceTimersToNextFrame: () => { __checkFake(); __loop.toFrame(); return globalThis.vi; },
-  runAllTimers: () => { __checkFake(); __loop.runAll(); return globalThis.vi; },
-  runAllTimersAsync: async () => { __checkFake(); await __loop.runAllAsync(); return globalThis.vi; },
-  runOnlyPendingTimers: () => { __checkFake(); __loop.runOnlyPending(); return globalThis.vi; },
-  runOnlyPendingTimersAsync: async () => { __checkFake(); await __loop.runOnlyPendingAsync(); return globalThis.vi; },
-  advanceTimersToNextTimerAsync: async () => { __checkFake(); await __loop.toNextAsync(); return globalThis.vi; },
+  advanceTimersByTime: (ms) => { __checkFake(); __loop.advance(ms); return __vi(); },
+  advanceTimersByTimeAsync: async (ms) => { __checkFake(); await __loop.advanceAsync(ms); return __vi(); },
+  advanceTimersToNextTimer: () => { __checkFake(); __loop.toNext(); return __vi(); },
+  advanceTimersToNextFrame: () => { __checkFake(); __loop.toFrame(); return __vi(); },
+  runAllTimers: () => { __checkFake(); __loop.runAll(); return __vi(); },
+  runAllTimersAsync: async () => { __checkFake(); await __loop.runAllAsync(); return __vi(); },
+  runOnlyPendingTimers: () => { __checkFake(); __loop.runOnlyPending(); return __vi(); },
+  runOnlyPendingTimersAsync: async () => { __checkFake(); await __loop.runOnlyPendingAsync(); return __vi(); },
+  advanceTimersToNextTimerAsync: async () => { __checkFake(); await __loop.toNextAsync(); return __vi(); },
   // process.nextTick / queueMicrotask are not faked (vitest's default): nothing to run
-  runAllTicks: () => { __checkFake(); __loop.drainFakeJobs(); return globalThis.vi; },
+  runAllTicks: () => { __checkFake(); __loop.drainFakeJobs(); return __vi(); },
   getTimerCount: () => { __checkFake(); return __fakeTimerCount(); },
-  clearAllTimers: () => { __loop.dropFake(); return globalThis.vi; },
+  clearAllTimers: () => { __loop.dropFake(); return __vi(); },
   // the real clock, also under fake timers or a mocked Date (turbo-test#179)
   getRealSystemTime: () => __loop.realNow(),
   // sinon's tick modes (turbo-test#179): 'manual' (the default), 'nextTimerAsync' (each real
@@ -8286,7 +8297,7 @@ globalThis.vi = {
     else if (mode === 'nextTimerAsync') __setTickMode('nextAsync');
     else if (mode === 'interval') __setTickMode('interval', delta);
     else throw new Error(`Invalid tick mode: ${mode}`);
-    return globalThis.vi;
+    return __vi();
   },
   // a helper whose frames vitest leaves out of an error's location (turbo-test#179): it runs `fn`
   // with the call's `this` and a thenable result is awaited by a new promise
@@ -8320,14 +8331,14 @@ globalThis.vi = {
   unstubAllEnvs: () => {
     const m = globalThis.__stubbedEnvs;
     if (m) { m.forEach((val, k) => { if (val === undefined) delete globalThis.process.env[k]; else globalThis.process.env[k] = val; }); m.clear(); }
-    return globalThis.vi;
+    return __vi();
   },
   unstubAllGlobals: () => {
     const m = globalThis.__stubbedGlobals;
     if (m) { m.forEach((d, k) => { if (d) Object.defineProperty(globalThis, k, d); else Reflect.deleteProperty(globalThis, k); }); m.clear(); }
-    return globalThis.vi;
+    return __vi();
   },
-  resetModules: () => { if (globalThis.__ttResetModules) globalThis.__ttResetModules(); return globalThis.vi; },
+  resetModules: () => { if (globalThis.__ttResetModules) globalThis.__ttResetModules(); return __vi(); },
   // vitest's runtime config (turbo-test#179, #180): setConfig assigns over it (the first call
   // keeps a copy), resetConfig puts that copy back. `fakeTimers` is what vi.useFakeTimers reads.
   setConfig: (config) => {
@@ -8633,13 +8644,13 @@ const __jestApi = globalThis.jest = {
   fn: __jestCreateMock,
   spyOn: (obj, key, accessType) => __jestWhen(__viSpyOn(obj, key, accessType, true)),
   mock: (spec, factory, options) => __ttMock(spec, factory, false, false, options),
-  unmock: (spec) => globalThis.vi.unmock(spec),
+  unmock: (spec) => __vi().unmock(spec),
   doMock: (spec, factory, options) => __ttMock(spec, factory, false, true, options),
-  dontMock: (spec) => globalThis.vi.unmock(spec),
+  dontMock: (spec) => __vi().unmock(spec),
   // jest's other module-registry members, on the same machinery (turbo-test#179): setMock is a
   // doMock of the given exports, unstable_mockModule / unstable_unmockModule the ESM forms,
   // deepUnmock an unmock, createMockFromModule the automock of the real module
-  deepUnmock: (spec) => { globalThis.vi.unmock(spec); return __jestApi; },
+  deepUnmock: (spec) => { __vi().unmock(spec); return __jestApi; },
   setMock: (spec, exports) => { __ttMock(spec, () => exports, false, true); return __jestApi; },
   unstable_mockModule: __ttJestEsmRegister,
   unstable_unmockModule: __ttJestEsmUnmock,
@@ -8662,11 +8673,11 @@ const __jestApi = globalThis.jest = {
   // the run's seed (jest: a 32-bit integer, one per run) and whether the file's environment is gone
   getSeed: () => __jestSeed,
   isEnvironmentTornDown: () => false,
-  mocked: (item) => globalThis.vi.mocked(item),
-  clearAllMocks: () => { globalThis.vi.clearAllMocks(); return __jestApi; },
-  resetAllMocks: () => { globalThis.vi.resetAllMocks(); return __jestApi; },
-  restoreAllMocks: () => { globalThis.vi.restoreAllMocks(); return __jestApi; },
-  isMockFunction: (f) => globalThis.vi.isMockFunction(f),
+  mocked: (item) => __vi().mocked(item),
+  clearAllMocks: () => { __vi().clearAllMocks(); return __jestApi; },
+  resetAllMocks: () => { __vi().resetAllMocks(); return __jestApi; },
+  restoreAllMocks: () => { __vi().restoreAllMocks(); return __jestApi; },
+  isMockFunction: (f) => __vi().isMockFunction(f),
   // jest.requireActual / requireMock are SYNCHRONOUS (return the module, not a Promise) —
   // unlike vi.importActual. Bridge to the native sync loader directly.
   requireActual: (p) => globalThis.__ttImportActual(globalThis.__ttDir || globalThis.__ttEntryDir, String(p)),
@@ -8682,7 +8693,7 @@ const __jestApi = globalThis.jest = {
   // warns as jest does and does nothing; they return undefined.
   useFakeTimers: (cfg) => { __jestInstallFake(cfg); return __jestApi; },
   useRealTimers: () => { __uninstallFake(); __jestLegacy = false; return __jestApi; },
-  setSystemTime: (t) => { if (__jestCheckFake()) globalThis.vi.setSystemTime(t === undefined ? __loop.realNow() : t); },
+  setSystemTime: (t) => { if (__jestCheckFake()) __vi().setSystemTime(t === undefined ? __loop.realNow() : t); },
   getRealSystemTime: () => __loop.realNow(),
   now: () => (__loop.fake ? __loop.systemTime + __loop.fnow : __loop.realNow()),
   advanceTimersByTime: (ms) => { if (__jestCheckFake()) __loop.advance(ms); },
@@ -10795,7 +10806,8 @@ function __setSuiteMode(suite, chained) {
   if (mode === 'only') suite.only = __tt.hasOnly = true;
   else if (mode) suite.mode = mode;
 }
-function describe(name, a, b) { return __describe(name, a, b); }
+// (under names of their own: `globals: false` and Jest's `injectGlobals: false` take the globals away)
+const __describeApi = function describe(name, a, b) { return __describe(name, a, b); };
 function __describe(name, a, b, chained) {
   const chain = __chain;
   const fn = typeof a === 'function' ? a : (typeof b === 'function' ? b : () => {});
@@ -10814,16 +10826,16 @@ function __describe(name, a, b, chained) {
 // found in file" check (see __tt.run) — count it so such a file is not reported as empty.
 // describe.skip / describe.todo collect their block (vitest runs the callback at collection) in
 // `skip` / `todo` mode: its tests are reported skipped / todo and nothing in it runs (#63).
-describe.skip = (name, a, b) => { __describe(name, a, b, 'skip'); };
-describe.only = (name, a, b) => { __describe(name, a, b, 'only'); };
-describe.todo = (name, a, b) => { __describe(name, a, b, 'todo'); };
-describe.skipIf = (cond) => (cond ? describe.skip : describe);
-describe.runIf = (cond) => (cond ? describe : describe.skip);
-describe.each = (cases, ...targs) => __each(describe, cases, targs);
-describe.only.each = (cases, ...targs) => __each(describe.only, cases, targs);
-describe.skip.each = (cases, ...targs) => __each(describe.skip, cases, targs);
-describe.for = (cases, ...targs) => __for(describe, cases, targs, true);
-describe.skip.for = (cases, ...targs) => __for(describe.skip, cases, targs, true);
+__describeApi.skip = (name, a, b) => { __describe(name, a, b, 'skip'); };
+__describeApi.only = (name, a, b) => { __describe(name, a, b, 'only'); };
+__describeApi.todo = (name, a, b) => { __describe(name, a, b, 'todo'); };
+__describeApi.skipIf = (cond) => (cond ? __describeApi.skip : __describeApi);
+__describeApi.runIf = (cond) => (cond ? __describeApi : __describeApi.skip);
+__describeApi.each = (cases, ...targs) => __each(__describeApi, cases, targs);
+__describeApi.only.each = (cases, ...targs) => __each(__describeApi.only, cases, targs);
+__describeApi.skip.each = (cases, ...targs) => __each(__describeApi.skip, cases, targs);
+__describeApi.for = (cases, ...targs) => __for(__describeApi, cases, targs, true);
+__describeApi.skip.for = (cases, ...targs) => __for(__describeApi.skip, cases, targs, true);
 // Supports both vitest signatures: it(name, fn, opts) and it(name, opts, fn).
 function __normTestOptsForFn(b) {
   if (typeof b === 'object' && b) return b;
@@ -10884,14 +10896,14 @@ function __noteTest(t) {
   if (__inEach) t.each = true;
   if (t.only) __tt.hasOnly = true;
 }
-function it(name, a, b) { __addTest(name, a, b); }
-it.skip = (name, a, b) => __addTest(name, a, b, { skip: true });
-it.todo = (name, a, b) => __addTest(name, a, b, { todo: true });
-it.only = (name, a, b) => __addTest(name, a, b, { only: true });
-it.each = (cases, ...targs) => __each(it, cases, targs);
-it.only.each = (cases, ...targs) => __each(it.only, cases, targs);
-it.skip.each = (cases, ...targs) => __each(it.skip, cases, targs);
-it.for = (cases, ...targs) => __for(it, cases, targs);
+const __itApi = function it(name, a, b) { __addTest(name, a, b); };
+__itApi.skip = (name, a, b) => __addTest(name, a, b, { skip: true });
+__itApi.todo = (name, a, b) => __addTest(name, a, b, { todo: true });
+__itApi.only = (name, a, b) => __addTest(name, a, b, { only: true });
+__itApi.each = (cases, ...targs) => __each(__itApi, cases, targs);
+__itApi.only.each = (cases, ...targs) => __each(__itApi.only, cases, targs);
+__itApi.skip.each = (cases, ...targs) => __each(__itApi.skip, cases, targs);
+__itApi.for = (cases, ...targs) => __for(__itApi, cases, targs);
 // skipIf / runIf take the same arguments as `it` (options with tags, timeout, retry included)
 // (a chain's `skip: false` is a defined option: it beats a tag's)
 const __conditionalTest = (skip) => (name, a, b) => __addTest(name, a, b, { skip });
@@ -10902,10 +10914,10 @@ function __conditionalChain(skip) {
   register.for = (cases, ...targs) => __for(register, cases, targs);
   return register;
 }
-it.skipIf = (cond) => __conditionalChain(!!cond);
-it.runIf = (cond) => __conditionalChain(!cond);
+__itApi.skipIf = (cond) => __conditionalChain(!!cond);
+__itApi.runIf = (cond) => __conditionalChain(!cond);
 // it.fails: the test PASSES iff its body throws (runSuite inverts the outcome via `fails`).
-it.fails = (name, a, b) => __addTest(name, a, b, { fails: true });
+__itApi.fails = (name, a, b) => __addTest(name, a, b, { fails: true });
 // Jest's test.failing / test.only.failing / test.skip.failing and their `.each` (jest-circus
 // bindFailing, turbo-test#402): unlike it.fails, only the BODY is inverted (`failing`, see
 // __runFailingBody) — a throwing beforeEach / afterEach still fails the test, as in Jest.
@@ -10914,9 +10926,9 @@ function __failing(mode) {
   failing.each = (cases, ...targs) => __each(failing, cases, targs);
   return failing;
 }
-it.failing = __failing('');
-it.only.failing = __failing('only');
-it.skip.failing = __failing('skip');
+__itApi.failing = __failing('');
+__itApi.only.failing = __failing('only');
+__itApi.skip.failing = __failing('skip');
 // it.extend({...}) — test-context fixtures (best-effort). vitest passes a merged context object as
 // the test fn's first arg; fixtures defined as plain values or `async ({}, use) => use(value)`
 // functions are resolved here and provided. Returns a new test fn with these fixtures baked in.
@@ -10970,21 +10982,21 @@ function __v5Extend(fixtures,parent) {
   ext.override = applyScoped;
   return ext;
 }
-it.extend=fixtures=>__v5Extend(fixtures,{});
-const __v5BaseFixtureAPI=it.extend({});
-it.scoped=overrides=>__v5BaseFixtureAPI.scoped(overrides);
-it.override=overrides=>__v5BaseFixtureAPI.override(overrides);
+__itApi.extend=fixtures=>__v5Extend(fixtures,{});
+const __v5BaseFixtureAPI=__itApi.extend({});
+__itApi.scoped=overrides=>__v5BaseFixtureAPI.scoped(overrides);
+__itApi.override=overrides=>__v5BaseFixtureAPI.override(overrides);
 function __v5ResetBaseFixtures() {
   __v5FixtureEpoch++;
   __fixtureOverrides.get(root)?.delete(__v5BaseFixtureAPI);
 }
-for (const api of [describe, it]) {
+for (const api of [__describeApi, __itApi]) {
   api.concurrent = __withChain(api, 'concurrent');
 
 }
-globalThis.describe = describe;
-globalThis.it = it;
-globalThis.test = it;
+globalThis.describe = __describeApi;
+globalThis.it = __itApi;
+globalThis.test = __itApi;
 // beforeEach / afterEach hooks get the test's context (turbo-test#96)
 // Under isolate reuse a hook the test file itself (or a project module it imports) registers on
 // the root suite belongs to that file, as vitest scopes it to the file's suite: it is recorded
@@ -12459,7 +12471,7 @@ globalThis.__ttResetForNextFile = () => {
   if (__loop.fake) __uninstallFake();
   else if (__loop.dateMocked) { __loop.dateMocked = false; __restoreDate(); }
   __jestLegacy = false;
-  try { globalThis.vi && globalThis.vi.resetConfig && globalThis.vi.resetConfig(); } catch (e) {}
+  try { __vi() && __vi().resetConfig && __vi().resetConfig(); } catch (e) {}
   __ttApplyConfigBaseline();
   // NOTE: we do NOT call restoreAllMocks() here. A spyOn spy's mockRestore() redefines a
   // (possibly shared, cached) module export back to the `orig` captured at spy time. This

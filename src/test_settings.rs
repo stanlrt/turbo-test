@@ -23,12 +23,29 @@ pub struct Settings {
 /// Read the settings of the config `text` (the file at `path`), but not those that the command line
 /// has (`given`).
 pub fn read(text: &str, path: &Path, given: impl Fn(&str) -> bool) -> Result<Settings, String> {
-    if !["allowOnly", "testNamePattern", "retry"]
-        .iter()
-        .any(|key| text.contains(key))
-    {
+    let named = |key: &&str| -> bool { text.contains(*key) };
+    if !["allowOnly", "testNamePattern", "retry"].iter().any(named) {
         return Ok(Settings::default());
     }
+    let settings = with_reader(text, path, |reader| reader.settings(given));
+    settings.unwrap_or_else(
+        |error| match ["allowOnly", "testNamePattern"].iter().any(named) {
+            true => Err(error),
+            false => Ok(Settings::default()),
+        },
+    )
+}
+
+/// Whether `test.globals` is `false`; a value that cannot be read is not.
+pub fn globals_off(text: &str, path: &Path) -> bool {
+    let is_off = |reader: &Reader| {
+        let value = reader.value("globals");
+        matches!(value, Ok(Some(Expression::BooleanLiteral(it))) if !it.value)
+    };
+    text.contains("globals") && with_reader(text, path, is_off).unwrap_or(false)
+}
+
+fn with_reader<T>(text: &str, path: &Path, read: impl FnOnce(&Reader) -> T) -> Result<T, String> {
     let allocator = Allocator::default();
     let source_type = SourceType::from_path(path).unwrap_or_default();
     let parsed = Parser::new(&allocator, text, source_type).parse();
@@ -44,17 +61,7 @@ pub fn read(text: &str, path: &Path, given: impl Fn(&str) -> bool) -> Result<Set
         text,
         path,
     };
-    let mut settings = Settings::default();
-    if !given("allowOnly") {
-        settings.allow_only = reader.allow_only()?;
-    }
-    if !given("testNamePattern") {
-        settings.name_pattern = reader.name_pattern()?;
-    }
-    if !given("retry") {
-        settings.retry = reader.retry()?;
-    }
-    Ok(settings)
+    Ok(read(&reader))
 }
 
 struct Reader<'s, 'a> {
@@ -65,6 +72,20 @@ struct Reader<'s, 'a> {
 }
 
 impl<'a> Reader<'_, 'a> {
+    fn settings(&self, given: impl Fn(&str) -> bool) -> Result<Settings, String> {
+        let mut settings = Settings::default();
+        if !given("allowOnly") {
+            settings.allow_only = self.allow_only()?;
+        }
+        if !given("testNamePattern") {
+            settings.name_pattern = self.name_pattern()?;
+        }
+        if !given("retry") {
+            settings.retry = self.retry()?;
+        }
+        Ok(settings)
+    }
+
     /// The value of `test.<key>`; `None` when nothing in the file sets it.
     fn value(&self, key: &'static str) -> Result<Option<&'a Expression<'a>>, Gap> {
         let slot = self.config.setting(self.root, key);

@@ -94,6 +94,25 @@ function literal(value) {
 const serialiseDefines = ({ defines, serializedDefines }) =>
   [serializedDefines, ...Object.entries(defines ?? {}).map(([key, value]) => `globalThis[${JSON.stringify(key)}] = ${literal(value)};`)].filter(Boolean).join("\n");
 
+// `globals: false` is Vitest's default, and the runner has the globals all the same, unless a config
+// asks for `false`. The resolved options do not tell: this keeps what the root config says. (A project
+// with a config file of its own is not known.)
+let rootGlobals;
+const globalsListener = {
+  name: "vitest:turbo-test-globals",
+  api: { vitest: { ignoreFsModuleCache: true } },
+  config: { order: "pre", handler: (config) => void (rootGlobals = config.test?.globals) },
+};
+function isGlobalsOff({ name, config }) {
+  if (config.globals) return false;
+  const declared = vitest.config.projects;
+  if (!declared) return rootGlobals === false;
+  const labelOf = ({ test }, index) => (typeof test?.name === "string" ? test.name : test?.name?.label) || String(index);
+  const own = declared.find((entry, index) => typeof entry === "object" && labelOf(entry, index) === name);
+  if (!own) return false;
+  return (own.test?.globals ?? (own.extends === undefined || own.extends === true ? rootGlobals : undefined)) === false;
+}
+
 function serialiseProject(project, files) {
   const test = project.config;
   const worker = project.serializedConfig ?? test;
@@ -110,6 +129,7 @@ function serialiseProject(project, files) {
     environmentOptions: test.environmentOptions ?? {},
     isolate: test.isolate,
     globals: test.globals,
+    globalsOff: isGlobalsOff(project),
     setupFiles: test.setupFiles,
     globalSetup: test.globalSetup,
     testTimeout: test.testTimeout,
@@ -177,7 +197,7 @@ const vitest = await vitestNode.createVitest("test", {
   run: true,
   reporters: [],
   coverage: { enabled: false },
-}, { plugins: serve ? [cacheKeyListener] : [], server: { watch: null } });
+}, { plugins: serve ? [cacheKeyListener, globalsListener] : [globalsListener], server: { watch: null } });
 // Vite is Vitest's: the project itself may not depend on it.
 const versions = () => {
   const manifest = require.resolve("vitest/package.json");

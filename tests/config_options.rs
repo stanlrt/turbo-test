@@ -301,3 +301,115 @@ export default { test: (value) => value?.size, serialize: (value) => `${label} $
         }
     }
 }
+
+/// Which globals of Vitest there are, and that the module `vitest` works without them.
+const GLOBALS: &str = "import { afterEach, describe, expect, it, vi } from 'vitest'
+import { size } from './size'
+vi.mock('./size', () => ({ size: vi.fn(() => 2) }))
+const names = ['describe', 'it', 'test', 'expect', 'vi', 'beforeAll', 'afterEach', 'onTestFailed']
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
+describe('all', () => {
+  it.each([1])('works %i', async () => {
+    expect.soft(size()).toBe(2)
+    expect(vi.isMockFunction(size)).toBe(true)
+    vi.useFakeTimers().setSystemTime(5)
+    expect(Date.now()).toBe(5)
+    vi.stubGlobal('stubbed', 1)
+    await expect.poll(() => 1).toBe(1)
+  })
+})
+it(names.filter((name) => typeof globalThis[name] !== 'undefined').length === 0 ? 'hidden' : 'there', () => {})
+";
+
+#[test]
+fn an_explicit_globals_false_hides_the_globals() {
+    let files = [
+        ("a.test.ts", GLOBALS),
+        ("b.test.ts", GLOBALS),
+        ("size.ts", "export const size = () => 1\n"),
+    ];
+    let runs = |name: &str, options: &str, expected: &str| {
+        let config = format!("export default {{ test: {{ {options} }} }}\n");
+        let p = project(name, &config, &files);
+        let line = |file: &str| format!("{file}.test.ts: all works 1=passed, {expected}=passed");
+        for mode in MODES {
+            for env in [&[][..], &[("TURBO_REUSE_ISOLATE", "1")]] {
+                let all = outcome(&p, mode, &["--jobs", "1"], env);
+                assert_eq!(
+                    all,
+                    (0, vec![line("a"), line("b")]),
+                    "{mode} {env:?} {options}"
+                );
+            }
+        }
+    };
+    runs("globals-false", "globals: false", "hidden");
+    // a config that does not say so keeps them
+    runs("globals-unset", "", "there");
+}
+
+#[test]
+fn globals_false_is_an_option_of_each_project() {
+    let test = "import { it } from 'vitest'\nit(typeof globalThis.describe, () => {})\n";
+    let files = [("one.test.ts", test), ("two.test.ts", test)];
+    let own = two_projects("globals: false");
+    let root = own.replace("projects:", "globals: false, projects:");
+    let root = root.replace(
+        "include: ['two.test.ts']",
+        "include: ['two.test.ts'], globals: true",
+    );
+    let expected = [
+        "one.test.ts: undefined=passed",
+        "two.test.ts: function=passed",
+    ];
+    for (name, config) in [("own", own), ("root", root)] {
+        let p = project(&format!("globals-{name}"), &config, &files);
+        for mode in VITE_MODES {
+            assert_eq!(outcome(&p, mode, &[], &[]).1, expected, "{name} {mode}");
+        }
+    }
+}
+
+#[test]
+fn globals_of_a_setup_file_stay_under_globals_false() {
+    let setup = "import { afterEach, expect, vi } from 'vitest'
+globalThis.jest = vi
+globalThis.expect = expect
+globalThis.afterEach = afterEach
+";
+    let test = "import { expect as own, it } from 'vitest'
+it('a', () => {
+  own([typeof jest, typeof expect, typeof afterEach, typeof describe])
+    .toEqual(['object', 'function', 'function', 'undefined'])
+})
+";
+    let files = [
+        ("setup.ts", setup),
+        ("a.test.ts", test),
+        ("b.test.ts", test),
+    ];
+    let expected = ["a.test.ts: a=passed", "b.test.ts: a=passed"];
+    for (name, isolate) in [("isolate", ""), ("no-isolate", "isolate: false,")] {
+        let config = format!(
+            "export default {{ test: {{ {isolate} globals: false, setupFiles: ['./setup.ts'] }} }}\n"
+        );
+        let p = project(&format!("globals-setup-{name}"), &config, &files);
+        for mode in MODES {
+            for flags in [&["--jobs", "1"][..], &["--jobs", "1", "--no-isolate"]] {
+                let all = outcome(&p, mode, flags, &[]);
+                assert_eq!(all.1, expected, "{mode} {name} {flags:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_flag_globals_wins_over_globals_false() {
+    let config = "export default { test: { globals: false } }\n";
+    let test = "it('a', () => { expect(1).toBe(1) })\n";
+    let p = project("globals-flag", config, &[("a.test.ts", test)]);
+    for mode in MODES {
+        assert_eq!(outcome(&p, mode, &["--globals"], &[]).0, 0, "{mode}");
+        assert_eq!(outcome(&p, mode, &[], &[]).0, 1, "{mode}");
+    }
+}

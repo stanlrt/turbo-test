@@ -1797,6 +1797,8 @@ struct Opts {
     changed: Option<String>,
     since_last_run: bool,
     isolate: Option<bool>,
+    /// `--globals` wins over an explicit `globals: false`.
+    globals: bool,
     pass_with_no_tests: bool,
 }
 
@@ -2655,6 +2657,7 @@ pub fn plan(raw: Vec<String>, proc_cwd: &Path) -> Plan {
         changed: None,
         since_last_run: false,
         isolate: None,
+        globals: false,
         pass_with_no_tests: false,
     };
     let mut forward: Vec<String> = Vec::new(); // runner-side flags, forwarded verbatim
@@ -3002,7 +3005,9 @@ fn launcher_flag(key: &str, opts: &mut Opts, take_val: &mut dyn FnMut() -> Optio
         "--isolate" => opts.isolate = Some(true),
         "--no-isolate" => opts.isolate = Some(false),
         // Globals are ALWAYS on in turbo-test; accept both spellings as no-ops.
-        "--globals" | "--no-globals" | "--fileParallelism" => {}
+        "--globals" => opts.globals = true,
+        "--no-globals" => opts.globals = false,
+        "--fileParallelism" => {}
         // vitest VALUE-taking flags with no effect on a native single-run runner. Consume the
         // flag AND its value HERE (inline `=v` or the next non-flag token) and drop both, so the
         // runner never sees them — the runner must NOT re-consume a value that may be absent
@@ -3123,6 +3128,10 @@ fn push_opts_env(opts: &Opts, proc_cwd: &Path, env: &mut Vec<(&'static str, Stri
     // "No test suite found in file" error) → the runtime reads it per file.
     if opts.pass_with_no_tests {
         env.push(("TURBO_PASS_WITH_NO_TESTS", "1".to_string()));
+    }
+
+    if opts.globals {
+        env.push(("TURBO_TEST_GLOBALS", "1".to_string()));
     }
 
     // `--isolate` / `--no-isolate` → the runner's reuse env switches (read per-file in runner.rs).

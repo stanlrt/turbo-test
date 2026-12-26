@@ -57,7 +57,7 @@ function __v5WhenAppend(behavior,type,value,times) {
   behavior.actions.push({type,value,times,remaining:times,called:false});
 }
 function __v5When(spy,options={}) {
-  if (!vi.isMockFunction(spy)) throw new TypeError('vi.when: the argument must be a mock function created with vi.fn() or vi.spyOn()');
+  if (!__vi().isMockFunction(spy)) throw new TypeError('vi.when: the argument must be a mock function created with vi.fn() or vi.spyOn()');
   const original=spy.getMockImplementation(),behaviors=[];
   spy.mockImplementation(function(...args) {
     const action=__v5WhenFind(behaviors,args);
@@ -145,14 +145,14 @@ function __v5ResetLocalExpect(test) {
   });
 }
 globalThis.__ttCreateExpect = task => {
-  const state={...expect.getState(),currentTestName:task?.fullTestName || __snap.testName,
+  const state={...__expect().getState(),currentTestName:task?.fullTestName || __snap.testName,
     assertionCalls:0,isExpectingAssertions:!!__ttConfig.expect?.requireAssertions,expectedAssertionsNumber:null,
     isExpectingAssertionsError:new Error('expected any number of assertion, but got none')};
   const local=(value,message)=>{
     state.assertionCalls++;
     return __v5BindAssertion(__chai.expect(value,message),local,task || __snap.currentTest?.task);
   };
-  Object.assign(local,expect);
+  Object.assign(local,__expect());
   __v5ExpectStates.set(local,state);
   __v5ExpectTasks.set(local,task);
   local.getState=()=>({...state});
