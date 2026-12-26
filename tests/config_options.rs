@@ -868,6 +868,24 @@ fn the_flag_coverage_checks_the_thresholds_of_the_config() {
 }
 
 #[test]
+fn coverage_include_takes_files_and_folders() {
+    for (name, include, expected) in [
+        ("a-file", "'src/half.ts'", "functions 50.00% < 60%"),
+        ("a-folder", "'src'", "functions 25.00% < 60%"),
+        ("a-slash", "'src/'", "functions 25.00% < 60%"),
+        ("a-dot", "'./src/**'", "functions 25.00% < 60%"),
+    ] {
+        let options =
+            format!("enabled: true, include: [{include}], thresholds: {{ functions: 60 }}");
+        let p = coverage_project(name, &options);
+        for mode in COVERAGE_MODES {
+            let run = run(&p, mode, &[], &[]);
+            assert!(run.all().contains(expected), "{mode} {name} {}", run.all());
+        }
+    }
+}
+
+#[test]
 fn coverage_that_cannot_be_checked_stops_the_run() {
     for (name, options, message) in [
         (

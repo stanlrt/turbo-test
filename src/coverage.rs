@@ -162,7 +162,17 @@ fn split_globs(spec: &str) -> Vec<String> {
 }
 pub fn add_include(spec: &str) {
     let mut g = INCLUDE.lock().unwrap();
-    g.extend(split_globs(spec));
+    g.extend(split_globs(spec).iter().map(|it| included(it)));
+}
+
+/// A pattern of `coverage.include` as Vitest takes it: `./` in front counts for nothing, and a name
+/// without wildcards is a file, or a folder with all in it.
+fn included(pattern: &str) -> String {
+    let pattern = pattern.strip_prefix("./").unwrap_or(pattern);
+    match pattern.contains(['*', '?', '[', '{', '(', '!']) {
+        true => pattern.to_string(),
+        false => format!("{}/**", pattern.trim_end_matches('/')),
+    }
 }
 pub fn add_exclude(spec: &str) {
     let mut g = EXCLUDE.lock().unwrap();
@@ -353,7 +363,9 @@ fn passes_globs(file: &Path) -> bool {
 
 /// Include/exclude decision for a cwd-relative POSIX path: empty include = everything.
 fn glob_filter(rel: &str, inc: &[String], exc: &[String]) -> bool {
-    if !inc.is_empty() && !inc.iter().any(|g| glob_match(g, rel)) {
+    // (`src.ts/**` is `src.ts` too)
+    let included = |g: &String| glob_match(g, rel) || g.strip_suffix("/**") == Some(rel);
+    if !inc.is_empty() && !inc.iter().any(included) {
         return false;
     }
     if exc.iter().any(|g| glob_match(g, rel)) {
