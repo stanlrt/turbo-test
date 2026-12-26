@@ -148,6 +148,7 @@ function serialiseProject(project, files) {
     sequence: { shuffle: test.sequence?.shuffle, concurrent: test.sequence?.concurrent, hooks: test.sequence?.hooks, setupFiles: test.sequence?.setupFiles },
     maxConcurrency: test.maxConcurrency,
     retry: serialiseRetry(test.retry),
+    repeats: test.repeats,
     snapshotSerializers: test.snapshotSerializers,
     allowOnly: Boolean(test.allowOnly),
     testNamePattern: serialiseNamePattern(worker.testNamePattern),

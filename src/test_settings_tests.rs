@@ -137,3 +137,16 @@ fn only_an_explicit_false_turns_the_globals_off() {
         assert_eq!(read, off, "{options}");
     }
 }
+
+fn runtime(options: &str) -> serde_json::Value {
+    test(options).unwrap().runtime.into()
+}
+
+#[test]
+fn repeats_is_a_number_or_stops_the_run() {
+    assert_eq!(runtime("repeats: 2")["repeats"], 2.0);
+    assert_eq!(runtime("retry: 2"), serde_json::json!({}));
+    let error = test("repeats: count()").unwrap_err();
+    assert!(error.starts_with("cannot read test.repeats from the config: vitest.config.ts:1:"));
+    assert!(error.ends_with("Set TURBO_VITE_MODULES=1: Vite then runs the config"));
+}

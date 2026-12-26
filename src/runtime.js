@@ -10875,12 +10875,14 @@ const __noTestFn = () => {
 };
 // (`wrap`: test.extend's, with the fixtures)
 const __testFn = (fn, wrap) => (fn && wrap ? wrap(fn, current) : fn || __noTestFn);
+// A setting of the config: a parsed one (host → __TT_SETTINGS), else its project's.
+const __configSetting = (key) => globalThis.__TT_SETTINGS?.[key] ?? __ttConfig[key];
 let __testSeq = 0;
 function __addTest(name, a, b, chain, { wrap, failing } = {}) {
   const { fn, o } = __normTestArgs(a, b);
   const options = __testOptions(o, chain);
   const mode = __testMode(options, fn);
-  const { retry, repeats, timeout, tags, meta } = options;
+  const { retry, repeats = __configSetting('repeats'), timeout, tags, meta } = options;
   const t = {
     name, fn: __testFn(fn, wrap), retry, repeats, timeout, tags, meta, failing,
     skip: mode === 'skip' || mode === 'todo', todo: mode === 'todo', only: mode === 'only', fails: !!options.fails,

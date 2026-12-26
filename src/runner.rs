@@ -2516,6 +2516,9 @@ fn push_test_settings(raw: &serde_json::Value, parts: &mut Vec<String>) {
     if let Some(count) = retry.as_u64().or(retry["count"].as_u64()) {
         parts.push(format!("retry: {count}"));
     }
+    if let Some(repeats) = raw["repeats"].as_f64() {
+        parts.push(format!("repeats: {repeats}"));
+    }
     let pattern = &raw["testNamePattern"];
     if let (Some(source), Some(flags)) = (pattern["source"].as_str(), pattern["flags"].as_str()) {
         parts.push(format!(
@@ -14694,6 +14697,9 @@ fn runtime_prelude() -> String {
         }
     }
     append_boolean_flags(&mut prelude);
+    if let Ok(settings) = std::env::var(crate::test_settings::RUNTIME_ENV) {
+        prelude.push_str(&format!("globalThis.__TT_SETTINGS={settings};"));
+    }
     append_tag_globals(&mut prelude);
     append_fetch_mock_flag(&mut prelude);
     append_serializer_compat_flag(&mut prelude);

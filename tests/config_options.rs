@@ -413,3 +413,35 @@ fn the_flag_globals_wins_over_globals_false() {
         assert_eq!(outcome(&p, mode, &[], &[]).0, 1, "{mode}");
     }
 }
+
+const THIRD_RUN_FAILS: &str = "import { it } from 'vitest'
+const runs = { a: 0, b: 0 }
+it('a', () => { if (++runs.a === 3) throw new Error('third run') })
+it('b', { repeats: 0 }, () => { if (++runs.b === 2) throw new Error('second run') })
+";
+
+#[test]
+fn repeats_of_the_config_is_the_default_of_a_test() {
+    let config = "export default { test: { repeats: 2 } }\n";
+    let p = project("repeats", config, &[("a.test.ts", THIRD_RUN_FAILS)]);
+    for mode in MODES {
+        let all = outcome(&p, mode, &[], &[]);
+        assert_eq!(
+            all,
+            (1, vec!["a.test.ts: a=failed, b=passed".into()]),
+            "{mode}"
+        );
+    }
+    let files = [
+        ("one.test.ts", THIRD_RUN_FAILS),
+        ("two.test.ts", THIRD_RUN_FAILS),
+    ];
+    let p = project("repeats-projects", &two_projects("repeats: 2"), &files);
+    let expected = [
+        "one.test.ts: a=failed, b=passed",
+        "two.test.ts: a=passed, b=passed",
+    ];
+    for mode in VITE_MODES {
+        assert_eq!(outcome(&p, mode, &[], &[]).1, expected, "{mode}");
+    }
+}

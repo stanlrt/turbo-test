@@ -18,22 +18,30 @@ pub struct Settings {
     /// The source and the flags of `testNamePattern`.
     pub name_pattern: Option<(String, String)>,
     pub retry: Option<u64>,
+    /// The settings that the runtime reads by these names.
+    pub runtime: serde_json::Map<String, serde_json::Value>,
 }
+
+/// The environment variable with [`Settings::runtime`], as JSON.
+pub const RUNTIME_ENV: &str = "TURBO_TEST_SETTINGS";
+
+const VITE_READS: &str = "Set TURBO_VITE_MODULES=1: Vite then runs the config";
+
+/// A file that does not parse stops the run when it names one of these.
+const STRICT: [&str; 3] = ["allowOnly", "testNamePattern", "repeats"];
 
 /// Read the settings of the config `text` (the file at `path`), but not those that the command line
 /// has (`given`).
 pub fn read(text: &str, path: &Path, given: impl Fn(&str) -> bool) -> Result<Settings, String> {
     let named = |key: &&str| -> bool { text.contains(*key) };
-    if !["allowOnly", "testNamePattern", "retry"].iter().any(named) {
+    if !STRICT.iter().chain(&["retry"]).any(named) {
         return Ok(Settings::default());
     }
     let settings = with_reader(text, path, |reader| reader.settings(given));
-    settings.unwrap_or_else(
-        |error| match ["allowOnly", "testNamePattern"].iter().any(named) {
-            true => Err(error),
-            false => Ok(Settings::default()),
-        },
-    )
+    settings.unwrap_or_else(|error| match STRICT.iter().any(named) {
+        true => Err(error),
+        false => Ok(Settings::default()),
+    })
 }
 
 /// Whether `test.globals` is `false`; a value that cannot be read is not.
@@ -83,6 +91,7 @@ impl<'a> Reader<'_, 'a> {
         if !given("retry") {
             settings.retry = self.retry()?;
         }
+        self.add_runtime(&mut settings.runtime)?;
         Ok(settings)
     }
 
@@ -110,9 +119,23 @@ impl<'a> Reader<'_, 'a> {
             .filter(|gap| decides && !gap.imported && self.config.names(key))
     }
 
-    fn unread(&self, gap: Gap, key: &str, flag: &str) -> String {
-        let why = gap.why(self.text, self.path);
-        format!("cannot read test.{key} from the config: {why}. Pass {flag} on the command line instead")
+    /// The value of `test.<key>` as `known` reads it. One that it cannot read stops the run, with
+    /// the `way_out`.
+    fn read<T>(
+        &self,
+        key: &'static str,
+        way_out: &str,
+        known: impl FnOnce(&'a Expression<'a>) -> Option<T>,
+    ) -> Result<Option<T>, String> {
+        let unread = |gap: Gap| {
+            let why = gap.why(self.text, self.path);
+            format!("cannot read test.{key} from the config: {why}. {way_out}")
+        };
+        let Some(value) = self.value(key).map_err(unread)? else {
+            return Ok(None);
+        };
+        let known = known(value).map(Some);
+        known.ok_or_else(|| unread(Gap::unfollowed(Node::Value(value))))
     }
 
     /// Whether the config sets `test.<key>` to `undefined`: that replaces Vitest's default, unless
@@ -125,21 +148,26 @@ impl<'a> Reader<'_, 'a> {
     }
 
     fn allow_only(&self) -> Result<Option<bool>, String> {
-        let unread = |gap| self.unread(gap, "allowOnly", "--allowOnly or --no-allowOnly");
-        let Some(value) = self.value("allowOnly").map_err(unread)? else {
-            return Ok(self.is_undefined("allowOnly").then_some(false));
-        };
-        let known = truth(value, self.text).map(Some);
-        known.ok_or_else(|| unread(Gap::unfollowed(Node::Value(value))))
+        let way_out = "Pass --allowOnly or --no-allowOnly on the command line instead";
+        let known = self.read("allowOnly", way_out, |value| truth(value, self.text))?;
+        let is_undefined = || self.is_undefined("allowOnly").then_some(false);
+        Ok(known.or_else(is_undefined))
     }
 
     fn name_pattern(&self) -> Result<Option<(String, String)>, String> {
-        let unread = |gap| self.unread(gap, "testNamePattern", "--testNamePattern");
-        let Some(value) = self.value("testNamePattern").map_err(unread)? else {
-            return Ok(None);
-        };
-        let known = pattern(value).ok_or_else(|| unread(Gap::unfollowed(Node::Value(value))));
-        known.map(|it| Some(it).filter(|(source, _)| !source.is_empty()))
+        let way_out = "Pass --testNamePattern on the command line instead";
+        let pattern = self.read("testNamePattern", way_out, pattern)?;
+        Ok(pattern.filter(|(source, _)| !source.is_empty()))
+    }
+
+    fn add_runtime(
+        &self,
+        runtime: &mut serde_json::Map<String, serde_json::Value>,
+    ) -> Result<(), String> {
+        let number = |value| literal_json(value).filter(serde_json::Value::is_number);
+        let repeats = self.read("repeats", VITE_READS, number)?;
+        runtime.extend(repeats.map(|repeats| ("repeats".to_string(), repeats)));
+        Ok(())
     }
 
     /// A count that is not a literal is left out: without it a test fails that could pass.
