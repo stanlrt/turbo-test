@@ -4,25 +4,19 @@ const __portMapSet = Function.prototype.call.bind(Map.prototype.set);
 const __portMapDelete = Function.prototype.call.bind(Map.prototype.delete);
 const __portWeakGet = Function.prototype.call.bind(WeakMap.prototype.get);
 const __portWeakSet = Function.prototype.call.bind(WeakMap.prototype.set);
-const __portWeakRef = WeakRef;
-const __portFinalizer = FinalizationRegistry;
+// A port stays until it closes, as in Node: one that waits for messages may have no other owner.
 const __portEndpoints = new Map();
 const __portHandles = new WeakMap();
 let __portSequence = 1;
-let __portRegistry = null;
-// A posted task can retain its receiver strongly until delivery. File reset drops
-// that task's timer, so release its ownership explicitly without dispatching old events.
+// The next file starts without the ports of this one, and hears nothing of them.
 function __portReset() {
   if (!__portEndpoints.size) return;
   for (const record of __portEndpoints.values()) {
-    const owner = __portOwner(record);
-    if (owner) { __portRegistry.unregister(owner); globalThis.__ttPortDetach(owner); }
+    globalThis.__ttPortDetach(record.owner);
     record.queue.length = 0;
-    record.pendingOwner = null;
     __portDestroyResource(record.resource);
   }
   __portEndpoints.clear();
-  __portRegistry = null;
 }
 function __portHandle(port) {
   const handle = __portWeakGet(__portHandles, port);
@@ -33,39 +27,33 @@ function __portNewHandle(port) {
   __portWeakSet(__portHandles, port, { listeners: new Map(), onmessage: null, onmessageerror: null, refed: false });
 }
 function __portEndpoint(port) { return __portMapGet(__portEndpoints, globalThis.__ttPortId(port)); }
-function __portOwner(record) { return record.owner.deref(); }
 function __portResource() { return __runtimeTaskResource(); }
 function __portDestroyResource(resource) { if (typeof resource.emitDestroy === 'function') resource.emitDestroy(); }
-function __portCloseEvent(port, resource, cleanup = false) {
+function __portCloseEvent(port, resource, afterwards) {
   __realTimers.setImmediate(() => {
     try { resource.runInAsyncScope(__portDispatch, port, port, 'close'); }
-    finally { if (cleanup) __portDestroyResource(resource); }
+    finally { afterwards(resource); }
   });
 }
-function __portForget(id, generation, keepResource = false) {
-  const record = __portMapGet(__portEndpoints, id);
-  if (!record || record.generation !== generation) return;
-  __portMapDelete(__portEndpoints, id);
+function __portForget(record) {
+  __portMapDelete(__portEndpoints, record.id);
   record.queue.length = 0;
-  record.pendingOwner = null;
-  if (!keepResource) __portDestroyResource(record.resource);
   const peer = __portMapGet(__portEndpoints, record.peer);
   if (!peer) return;
   peer.peer = null;
-  const owner = __portOwner(peer);
-  if (owner) __portCloseEvent(owner, peer.resource);
+  __portCloseEvent(peer.owner, peer.resource, () => __portSettle(peer));
 }
-function __portRegister(port, record) {
-  if (!__portRegistry) __portRegistry = new __portFinalizer(({ id, generation }) => __portForget(id, generation));
-  record.owner = new __portWeakRef(port);
-  __portRegistry.register(port, { id: record.id, generation: record.generation }, port);
+// Without a peer a port has nothing to wait for after its last message, and closes as well.
+function __portSettle(record) {
+  if (record.peer !== null || record.queue.length || !__portMapDelete(__portEndpoints, record.id)) return;
+  globalThis.__ttPortDetach(record.owner);
+  __portDestroyResource(record.resource);
 }
 function __portCreate(id, peer) {
   const port = globalThis.__ttPortCreate(id, __NodeMessagePort.prototype, __portCommit);
   __portNewHandle(port);
-  const record = { id, peer, queue: [], started: false, scheduled: false, pendingOwner: null, generation: 0, owner: null, resource: __portResource() };
+  const record = { id, peer, queue: [], started: false, scheduled: false, owner: port, resource: __portResource() };
   __portMapSet(__portEndpoints, id, record);
-  __portRegister(port, record);
   return port;
 }
 function __portCommit(before, after) {
@@ -73,21 +61,15 @@ function __portCommit(before, after) {
     const old = before[index], port = after[index];
     const record = __portEndpoint(old);
     __portNewHandle(port);
-    __portRegistry.unregister(old);
     const previousResource = record.resource;
     record.resource = __portResource();
-    record.generation++;
     record.started = false;
-    record.pendingOwner = null;
-    __portRegister(port, record);
-    __portCloseEvent(old, previousResource, true);
+    record.owner = port;
+    __portCloseEvent(old, previousResource, __portDestroyResource);
   }
 }
 function __portSchedule(record) {
   if (!record.started || !record.queue.length) return;
-  // A posted task owns its receiver until delivery, even when the channel was local
-  // to enqueueTask (React act). Weak-only ownership can collect it before the task.
-  record.pendingOwner = __portOwner(record);
   if (record.scheduled) return;
   record.scheduled = true;
   __realTimers.setImmediate(() => __portDeliver(record.id));
@@ -96,12 +78,11 @@ function __portDeliver(id) {
   const record = __portMapGet(__portEndpoints, id);
   if (!record) return;
   record.scheduled = false;
-  if (!record.started || !record.queue.length) { record.pendingOwner = null; return; }
-  const owner = record.pendingOwner || __portOwner(record);
-  if (!owner) { __portForget(id, record.generation); return; }
+  if (!record.started || !record.queue.length) return;
+  const { owner } = record;
   const message = record.queue.shift();
   try { record.resource.runInAsyncScope(__portDispatch, owner, owner, 'message', message.data, message.ports); }
-  finally { record.pendingOwner = null; __portSchedule(record); }
+  finally { __portSchedule(record); __portSettle(record); }
 }
 function __portEvent(port, type, data, ports) {
   return { type, target: port, currentTarget: port, data, ports: ports || [], defaultPrevented: false,
@@ -181,9 +162,8 @@ function __portClose(port) {
   if (globalThis.__ttPortDetached(port)) return;
   const record = __portEndpoint(port);
   globalThis.__ttPortDetach(port);
-  __portRegistry.unregister(port);
-  __portForget(record.id, record.generation, true);
-  __portCloseEvent(port, record.resource, true);
+  __portForget(record);
+  __portCloseEvent(port, record.resource, __portDestroyResource);
 }
 function __portOnmessage(port, type, callback) {
   __portHandle(port)['on' + type] = callback;
