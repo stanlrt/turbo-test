@@ -12,7 +12,8 @@ fn fifo(name: &str) -> PathBuf {
 }
 
 fn begin_open(path: &Path) -> u32 {
-    start("open", Ok(Call::Open(path.into(), libc::O_RDONLY, 0)))
+    let path = Reachable::new(path.into());
+    start("open", Ok(Call::Open(path, libc::O_RDONLY, 0)))
 }
 
 fn await_result() -> Done {

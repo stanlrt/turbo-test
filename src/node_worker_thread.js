@@ -70,7 +70,7 @@ function __wireConnect(record) {
   const [mine, theirs] = globalThis.__ttWirePair();
   const peer = __portMapGet(__portEndpoints, record.peer);
   __wireAttach(record, mine);
-  if (peer && __portOwner(peer)) __wireAttach(peer, theirs);
+  if (peer) __wireAttach(peer, theirs);
   else globalThis.__ttWireClose(theirs);
 }
 // The port goes to another thread with what waits in it. The key of its wire.
@@ -86,8 +86,8 @@ function __wireLeave(port) {
   __wires.delete(key);
   record.wire = null;
   globalThis.__ttPortDetach(port);
-  __portRegistry.unregister(port);
-  __portForget(record.id, record.generation);
+  __portDestroyResource(record.resource);
+  __portForget(record);
   return key;
 }
 globalThis.__ttWireAdopt = (key) => {
@@ -187,10 +187,7 @@ function __threadTimersHold() {
   const pollers = __loop.pollers.map((poller) => poller());
   return __loop.internal.some((timer) => !timer.loose) || __loop.macro.some((timer) => __threadTimerHolds(timer, pollers));
 }
-function __threadPortHolds({ owner }) {
-  const port = owner.deref();
-  return port !== undefined && port.hasRef();
-}
+const __threadPortHolds = ({ owner }) => owner.hasRef();
 let __threadCompiling = 0;
 const __threadHolds = [
   () => __loop.nextTicks.length > 0 || __poolBusy() || __threadCompiling > 0,

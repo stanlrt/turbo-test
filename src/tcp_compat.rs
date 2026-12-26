@@ -686,6 +686,16 @@ impl Transport {
         self.connection(args)?.finishing = true;
         Ok(Value::Null)
     }
+    /// The end of a connection that has nothing else to send, before the next poll.
+    fn send_off(&mut self, args: &Value) -> Result<Value> {
+        let id = number(args, "id")?;
+        let connection = self.connection(args)?;
+        let mut events = Vec::new();
+        if connection.due() && !connection.owes() {
+            connection.flush(id, &mut events)?;
+        }
+        Ok(events.into())
+    }
     fn pause(&mut self, args: &Value) -> Result<Value> {
         let paused = flag(args, "enabled")?;
         self.connection(args)?.paused = paused;
@@ -1025,6 +1035,7 @@ const OPERATIONS: &[(&str, Operation)] = &[
             .map_err(tls_error)
     }),
     ("end", Transport::end),
+    ("sendOff", Transport::send_off),
     ("pause", Transport::pause),
     ("lend", Transport::lend),
     ("setNoDelay", Transport::nodelay),

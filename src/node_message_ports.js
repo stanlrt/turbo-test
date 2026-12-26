@@ -4,12 +4,10 @@ const __portMapSet = Function.prototype.call.bind(Map.prototype.set);
 const __portMapDelete = Function.prototype.call.bind(Map.prototype.delete);
 const __portWeakGet = Function.prototype.call.bind(WeakMap.prototype.get);
 const __portWeakSet = Function.prototype.call.bind(WeakMap.prototype.set);
-const __portWeakRef = WeakRef;
-const __portFinalizer = FinalizationRegistry;
+// A port stays until it closes, as in Node: one that only waits for messages may have no other owner.
 const __portEndpoints = new Map();
 const __portHandles = new WeakMap();
 let __portSequence = 1;
-let __portRegistry = null;
 // The messages of a port. Taking the first one costs the same however many wait.
 class __PortQueue {
   constructor() { this.clear(); }
@@ -30,19 +28,15 @@ class __PortQueue {
     return all;
   }
 }
-// A posted task can retain its receiver strongly until delivery. File reset drops
-// that task's timer, so release its ownership explicitly without dispatching old events.
+// The next file starts without the ports of this one, and hears nothing of them.
 function __portReset() {
   if (!__portEndpoints.size) return;
   for (const record of __portEndpoints.values()) {
-    const owner = __portOwner(record);
-    if (owner) { __portRegistry.unregister(owner); globalThis.__ttPortDetach(owner); }
+    globalThis.__ttPortDetach(record.owner);
     record.queue.clear();
-    record.pendingOwner = null;
     __portDestroyResource(record.resource);
   }
   __portEndpoints.clear();
-  __portRegistry = null;
 }
 function __portHandle(port) {
   const handle = __portWeakGet(__portHandles, port);
@@ -56,7 +50,6 @@ function __portNewHandle(port) {
   port.on('newListener', __noop).on('removeListener', __noop);
 }
 function __portEndpoint(port) { return __portMapGet(__portEndpoints, globalThis.__ttPortId(port)); }
-function __portOwner(record) { return record.owner.deref(); }
 function __portResource() { return __runtimeTaskResource(); }
 function __portDestroyResource(resource) { if (typeof resource.emitDestroy === 'function') resource.emitDestroy(); }
 function __portCloseEvent(port, resource, cleanup = false) {
@@ -65,13 +58,9 @@ function __portCloseEvent(port, resource, cleanup = false) {
     finally { if (cleanup) __portDestroyResource(resource); }
   });
 }
-function __portForget(id, generation, keepResource = false) {
-  const record = __portMapGet(__portEndpoints, id);
-  if (!record || record.generation !== generation) return;
-  __portMapDelete(__portEndpoints, id);
+function __portForget(record) {
+  __portMapDelete(__portEndpoints, record.id);
   if (!record.delivering) record.queue.clear();
-  record.pendingOwner = null;
-  if (!keepResource) __portDestroyResource(record.resource);
   if (record.wire) record.wire.close();
   else __portForgetPeer(record.peer);
 }
@@ -79,30 +68,23 @@ function __portForget(id, generation, keepResource = false) {
 function __portForgetPeer(id) {
   const peer = __portMapGet(__portEndpoints, id);
   if (!peer) return;
-  Object.assign(peer, { peer: null, ended: true, held: __portOwner(peer) });
+  Object.assign(peer, { peer: null, ended: true });
   __realTimers.setImmediate(() => __portSettled(peer));
 }
-function __portRegister(port, record) {
-  if (!__portRegistry) __portRegistry = new __portFinalizer(({ id, generation }) => __portForget(id, generation));
-  record.owner = new __portWeakRef(port);
-  if (record.held) record.held = port;
-  __portRegistry.register(port, { id: record.id, generation: record.generation }, port);
-}
 // The peer is on another thread, and `wire` leads there: `post`, `hear` (takes what has come in) and
-// `close`. A message can come at any time, so the port stays until one side closes.
+// `close`.
 function __portAttachWire(record, wire) {
-  Object.assign(record, { peer: null, wire, held: __portOwner(record) });
+  Object.assign(record, { peer: null, wire });
 }
 // The other side has closed: the port closes after the last message.
 function __portSettled(record) {
-  if (record.ended && record.held && !record.queue.length) __portClose(record.held);
+  if (record.ended && !record.queue.length) __portClose(record.owner);
 }
 function __portCreate(id, peer) {
   const port = globalThis.__ttPortCreate(id, __NodeMessagePort.prototype, __portCommit);
   __portNewHandle(port);
-  const record = { id, peer, queue: new __PortQueue(), started: false, delivering: false, scheduled: false, pendingOwner: null, generation: 0, owner: null, wire: null, held: null, ended: false, resource: __portResource() };
+  const record = { id, peer, queue: new __PortQueue(), started: false, delivering: false, scheduled: false, generation: 0, owner: port, wire: null, ended: false, resource: __portResource() };
   __portMapSet(__portEndpoints, id, record);
-  __portRegister(port, record);
   return port;
 }
 function __portCommit(before, after) {
@@ -110,21 +92,16 @@ function __portCommit(before, after) {
     const old = before[index], port = after[index];
     const record = __portEndpoint(old);
     __portNewHandle(port);
-    __portRegistry.unregister(old);
     const previousResource = record.resource;
     record.resource = __portResource();
     record.generation++;
     record.started = false;
-    record.pendingOwner = null;
-    __portRegister(port, record);
+    record.owner = port;
     __portCloseEvent(old, previousResource, true);
   }
 }
 function __portSchedule(record) {
   if (!record.started || !record.queue.length) return;
-  // A posted task owns its receiver until delivery, even when the channel was local
-  // to enqueueTask (React act). Weak-only ownership can collect it before the task.
-  record.pendingOwner = __portOwner(record);
   if (record.scheduled) return;
   record.scheduled = true;
   __realTimers.setImmediate(() => __portDeliver(record.id));
@@ -137,10 +114,8 @@ function __portDeliver(id) {
   const record = __portMapGet(__portEndpoints, id);
   if (!record) return;
   record.scheduled = false;
-  if (!__portReady(record)) { record.pendingOwner = null; return; }
-  const owner = record.pendingOwner || __portOwner(record);
-  if (!owner) { __portForget(id, record.generation); return; }
-  __portTurn(record, owner);
+  if (!__portReady(record)) return;
+  __portTurn(record, record.owner);
   __portDelivered(record);
 }
 function __portTurn(record, owner) {
@@ -148,7 +123,6 @@ function __portTurn(record, owner) {
   record.delivering = true;
   for (let left = Math.max(record.queue.length, 1000); left > 0 && __portReady(record) && record.generation === generation; left--) __portHandOver(record, owner);
   record.delivering = false;
-  record.pendingOwner = null;
 }
 function __portHandOver(record, owner) {
   // each is an event of its own: jobs run between two, and what a listener throws stops none
@@ -212,9 +186,8 @@ function __portClose(port) {
   if (globalThis.__ttPortDetached(port)) return;
   const record = __portEndpoint(port);
   globalThis.__ttPortDetach(port);
-  __portRegistry.unregister(port);
   __portCloseEvent(port, record.resource, true);
-  __portForget(record.id, record.generation, true);
+  __portForget(record);
 }
 // The oldest message that waits, at once: for a program that does not let the event loop turn.
 function __receiveMessageOnPort(port) {

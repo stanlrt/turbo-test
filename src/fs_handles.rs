@@ -3,6 +3,7 @@
 //! (`ENOENT: no such file or directory, access '<path>'`, `EBADF: bad file descriptor, write`).
 //! The JS side (runtime.js) validates arguments, tracks a handle's closed state and shapes the
 //! results.
+use crate::reachable::Reachable;
 use crate::runner::{stat_fields, throw_fs_dest_error, throw_fs_error, throw_fs_error_at};
 use std::fs::File;
 use std::io::{Read, Write};
@@ -10,13 +11,17 @@ use std::mem::ManuallyDrop;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileExt, PermissionsExt};
 use std::os::unix::io::{AsRawFd, FromRawFd};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 fn text(scope: &mut v8::PinScope, args: &v8::FunctionCallbackArguments, index: i32) -> String {
     args.get(index).to_rust_string_lossy(scope)
 }
 
-fn path_arg(scope: &mut v8::PinScope, args: &v8::FunctionCallbackArguments, index: i32) -> PathBuf {
+fn path_arg(
+    scope: &mut v8::PinScope,
+    args: &v8::FunctionCallbackArguments,
+    index: i32,
+) -> Reachable {
     crate::fs_path::path(scope, args.get(index))
 }
 
@@ -25,9 +30,14 @@ fn integer(scope: &mut v8::PinScope, args: &v8::FunctionCallbackArguments, index
 }
 
 /// Set the result of a path call, or throw Node's error for it.
-fn path_result(scope: &mut v8::PinScope, result: std::io::Result<()>, syscall: &str, path: &Path) {
+fn path_result(
+    scope: &mut v8::PinScope,
+    result: std::io::Result<()>,
+    syscall: &str,
+    path: &Reachable,
+) {
     if let Err(error) = result {
-        throw_fs_error(scope, &error, syscall, path);
+        throw_fs_error(scope, &error, syscall, path.full());
     }
 }
 
@@ -84,7 +94,12 @@ pub fn native_chmod(
 ) {
     let path = path_arg(scope, &args, 0);
     let mode = std::fs::Permissions::from_mode(integer(scope, &args, 1) as u32);
-    path_result(scope, std::fs::set_permissions(&path, mode), "chmod", &path);
+    path_result(
+        scope,
+        std::fs::set_permissions(&*path, mode),
+        "chmod",
+        &path,
+    );
 }
 
 /// native __fs_rename(from, to): Node's error names both paths
@@ -95,7 +110,7 @@ pub fn native_rename(
 ) {
     let from = path_arg(scope, &args, 0);
     let to = path_arg(scope, &args, 1);
-    if let Err(error) = std::fs::rename(&from, &to) {
+    if let Err(error) = std::fs::rename(&*from, &*to) {
         throw_fs_dest_error(scope, &error, "rename", &from, &to);
     }
 }
@@ -108,7 +123,7 @@ pub fn native_link(
 ) {
     let existing = path_arg(scope, &args, 0);
     let new = path_arg(scope, &args, 1);
-    if let Err(error) = std::fs::hard_link(&existing, &new) {
+    if let Err(error) = std::fs::hard_link(&*existing, &*new) {
         throw_fs_dest_error(scope, &error, "link", &existing, &new);
     }
 }
@@ -272,7 +287,7 @@ pub fn native_statfs(
     // SAFETY: statfs writes only into `buf`; the path is a NUL-terminated copy alive for the call.
     let status = unsafe { libc::statfs(c_path(&path).as_ptr(), &mut buf) };
     if let Err(error) = os_result(status) {
-        throw_fs_error(scope, &error, "statfs", &path);
+        throw_fs_error(scope, &error, "statfs", path.full());
         return;
     }
     let fields = [
@@ -337,7 +352,7 @@ pub fn native_open(
     let fd = unsafe { libc::open(c_path(&path).as_ptr(), flags, mode) };
     match os_result(fd) {
         Ok(fd) => rv.set_int32(fd),
-        Err(error) => throw_fs_error(scope, &error, "open", &path),
+        Err(error) => throw_fs_error(scope, &error, "open", path.full()),
     }
 }
 

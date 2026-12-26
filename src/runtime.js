@@ -595,11 +595,24 @@ __loop.stepMacro = function () {
   __firePicked(pick, m, it);
   return true;
 };
+// What a stream has to send off, a last write or its end. In Node it goes before the immediates of the
+// same turn. What an immediate itself ends goes before those that are set after it.
+__loop.toSend = new Map();
+const __sendsSoon = (key, send) => { __loop.toSend.set(key, { send, after: __loop.inImmediate ? __loop.seq : 0 }); };
+// One that makes the next one due does not hold up the immediates: they come after 8, as with libuv.
+__loop.sentInRow = 0;
+function __sendOff(before) {
+  const due = __loop.sentInRow < 8 ? [...__loop.toSend].filter(([, { after }]) => after <= before) : [];
+  __loop.sentInRow = due.length ? __loop.sentInRow + 1 : 0;
+  for (const [key, { send }] of due) { __loop.toSend.delete(key); send(); }
+  return due.length > 0;
+}
 function __firePicked({ useInternal }, timer, work) {
   if (useInternal) __fireInternalTimer(work);
   else __fireInPhase(timer);
 }
 function __fireInPhase(m) {
+  if (m.immediate && __sendOff(m.seq)) return;
   if (!m.immediate) __loop.phase ??= { end: __loop.now, seq: __loop.seq };
   __fireMacroTimer(m);
 }
@@ -2474,8 +2487,16 @@ const __fsPathValue = (p) => {
 const __fsPath = (p) => {
   const path = __fsPathValue(p);
   if (path.includes('\0')) throw __argValueError('path', 'must be a string, Uint8Array, or URL without null bytes', p);
-  return globalThis.__ttChdirActive && !__path.isAbsolute(path) ? __path.resolve(path) : path;
+  return globalThis.__ttChdirActive ? __fsFromFolder(path) : path;
 };
+// A path from the working directory of the test. That one has no links, so the dots at the start are
+// resolved here. What follows is the system's: `link/..` is the folder above the one the link leads to.
+function __fsFromFolder(path) {
+  if (path === '' || __path.isAbsolute(path)) return path;
+  const [dots] = /^(?:\.{1,2}(?:\/+|$))*/.exec(path), rest = path.slice(dots.length);
+  const start = __path.resolve(globalThis.__ttProcessCwd, dots);
+  return __readdirJoin(start, rest || '.'); // (the dot: the folder itself, not what has its name by now)
+}
 // Vitest's: a test that ends its process has failed. (Jest ends the run there, which is not done here.)
 function __processExit(code = globalThis.process.exitCode || 0) {
   if (globalThis.__ttJestProject) return;
@@ -2484,10 +2505,10 @@ function __processExit(code = globalThis.process.exitCode || 0) {
 }
 function __processChdir(directory) {
   if (typeof directory !== 'string') throw Object.assign(new TypeError('The directory argument must be a string'), { code: 'ERR_INVALID_ARG_TYPE' });
-  const path = __path.resolve(directory);
+  const path = __fsFromFolder(directory);
   const stat = __stat(path, undefined, false);
   if (!stat.isDirectory()) throw Object.assign(new Error('ENOTDIR: not a directory, chdir ' + path), { code: 'ENOTDIR', syscall: 'chdir', path });
-  globalThis.__ttProcessCwd = globalThis.__fs_realpath(path);
+  globalThis.__ttProcessCwd = globalThis.__ttChdir(path);
   globalThis.__ttChdirActive = true;
 }
 // Node's Dirent / Stats: the kind is the S_IFMT bits (a Dirent keeps them under a symbol, so
@@ -2561,10 +2582,11 @@ const __readdirEntries = (base, recursive, links = true) => {
   return out;
 };
 const __readdirNames = (path) => globalThis.__fs_readdir(path).map(([name]) => name);
-// The folder of a Dirent: the path as it was given, and bytes below one of bytes or for names of bytes.
+// The folder of a Dirent: the path as it was given, or one that starts with it, and bytes below one of bytes or for names of bytes.
 function __readdirFolder(dir, base, given, encoding) {
-  if (dir === base) return __fsIsBytes(given) ? given : __fsText(dir);
-  return __fsNamed(dir, __fsIsBytes(given) || encoding === 'buffer' ? 'buffer' : undefined);
+  const path = __fsPathValue(given);
+  if (dir === base) return __fsIsBytes(given) ? given : __fsText(path);
+  return __fsNamed(__path.join(path, dir.slice(base.length)), __fsIsBytes(given) || encoding === 'buffer' ? 'buffer' : undefined);
 }
 function __readdirDirents(entries, base, given, encoding) {
   const folders = new Map();
@@ -2757,8 +2779,12 @@ const __tempEncoding = (options) => {
   return encoding;
 };
 const __tempOperation = (prefix, options, sync) => {
-  const path = __fsCheckedPath(prefix, 'prefix'), encoding = __tempEncoding(options);
-  return () => __fsNamed(globalThis.__fs_mkdtemp(path, sync), encoding);
+  __fsCheckedPath(prefix, 'prefix');
+  const encoding = __tempEncoding(options), given = __fsPathValue(prefix);
+  // the prefix is the start of a name, and no path: nothing in it is resolved
+  const relative = globalThis.__ttChdirActive && !__path.isAbsolute(given);
+  const full = relative ? __readdirJoin(globalThis.__ttProcessCwd, given) : given;
+  return () => __fsNamed(given + globalThis.__fs_mkdtemp(full, sync).slice(full.length), encoding);
 };
 const __mkdtempSync = (prefix, options) => __tempOperation(prefix, options, true)();
 const __mkdtemp = (prefix, options, callback) => {
@@ -2780,7 +2806,7 @@ const __realpathNative = (value, options) => {
   return __fsNamed(globalThis.__fs_realpath(path), encoding);
 };
 const __realpathSync = (value, options) => {
-  const path = __fsIsBytes(value) || value instanceof URL ? value : String(value);
+  const path = __fsIsBytes(value) || value instanceof URL ? value : String(value) || process.cwd();
   return __realpathNative(path, options);
 };
 __realpathSync.native = __realpathNative;
@@ -12486,6 +12512,7 @@ globalThis.__ttResetForNextFile = () => {
   __loop.outside = false;
   __loop.compiling = 0;
   __loop.waited = 0;
+  __loop.toSend.clear();
   __resetProcessWarnings();
   __runtimeResetBackend();
   __portReset();

@@ -123,6 +123,7 @@ mod process_facts;
 #[cfg(unix)]
 mod process_ids;
 pub mod process_usage;
+mod reachable;
 
 pub mod http_compat;
 pub mod vue;

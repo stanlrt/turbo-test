@@ -3,6 +3,7 @@
 //! lone surrogate (U+DB80 for 0x80, up to U+DBFF for 0xFF), so that joining and cutting paths needs
 //! no second kind of path. What a test file gets is made of it in src/runtime.js (`__fsNamed`).
 
+use crate::reachable::{self, Reachable};
 use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 
@@ -10,9 +11,11 @@ const FIRST: u16 = 0xDB80;
 const LAST: u16 = 0xDBFF;
 
 pub(crate) fn bind(scope: &mut v8::PinScope, global: v8::Local<v8::Object>) {
+    reachable::reset();
     for (name, function) in [
         ("__ttPathOfBytes", v8::Function::new(scope, native_of_bytes)),
         ("__ttPathBytes", v8::Function::new(scope, native_bytes)),
+        ("__ttChdir", v8::Function::new(scope, native_chdir)),
     ] {
         if let Some((key, function)) = v8::String::new(scope, name).zip(function) {
             global.set(scope, key.into(), function.into());
@@ -20,8 +23,13 @@ pub(crate) fn bind(scope: &mut v8::PinScope, global: v8::Local<v8::Object>) {
     }
 }
 
-/// The path that a native function got as an argument.
-pub(crate) fn path(scope: &mut v8::PinScope, value: v8::Local<v8::Value>) -> PathBuf {
+/// The path of a file call, as an argument of a native function.
+pub(crate) fn path(scope: &mut v8::PinScope, value: v8::Local<v8::Value>) -> Reachable {
+    Reachable::new(plain(scope, value))
+}
+
+/// A path that is only a name: no call is made with it as it is.
+pub(crate) fn plain(scope: &mut v8::PinScope, value: v8::Local<v8::Value>) -> PathBuf {
     let Some(text) = value.to_string(scope) else {
         return PathBuf::new();
     };
@@ -124,7 +132,7 @@ fn native_bytes(
     args: v8::FunctionCallbackArguments,
     mut rv: v8::ReturnValue,
 ) {
-    let bytes = path(scope, args.get(0))
+    let bytes = plain(scope, args.get(0))
         .into_os_string()
         .into_encoded_bytes();
     let length = bytes.len();
@@ -132,6 +140,20 @@ fn native_bytes(
     let buffer = v8::ArrayBuffer::with_backing_store(scope, &store);
     if let Some(view) = v8::Uint8Array::new(scope, buffer, 0, length) {
         rv.set(view.into());
+    }
+}
+
+/// `__ttChdir(path)`: make the directory at this absolute path the working directory of the test. Returns
+/// its real path.
+fn native_chdir(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
+    let path = plain(scope, args.get(0));
+    match reachable::enter(&path) {
+        Ok(real) => rv.set(string(scope, real.as_os_str()).into()),
+        Err(error) => crate::runner::throw_fs_error(scope, &error, "chdir", &path),
     }
 }
 

@@ -276,6 +276,8 @@ class __TcpSocket extends __Duplex {
     if (this.destroyed || this._tcpNativeClosed) return;
     if (this._tcpId === null) { this._tcpFinal(__streamError('ERR_SOCKET_CLOSED', 'TCP socket is not connected')); return; }
     __tcpNative('end', { id: this._tcpId }); __tcpPreparePoll();
+    // (TLS says its farewell first, which takes a turn)
+    if (!this.encrypted) __sendsSoon(this, () => __tcpSendOff(this));
   }
   _destroy(error, callback) {
     this.connecting = false; __tcpEndTrial(this);
@@ -381,6 +383,10 @@ function __tcpWritten(socket) {
   if (pending?.bytes.length) { pending.sent = false; socket._tcpSend(); return; }
   socket._tcpWrite = null;
   if (pending) pending.callback();
+}
+function __tcpSendOff(socket) {
+  if (socket._tcpId === null || socket._tcpNativeClosed) return;
+  __tcpDeliver(__tcpNative('sendOff', { id: socket._tcpId })); __tcpPreparePoll();
 }
 function __tcpFinished(socket) {
   const callback = socket._tcpFinal; socket._tcpFinal = null;

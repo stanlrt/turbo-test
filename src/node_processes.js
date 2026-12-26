@@ -125,9 +125,9 @@ function __processShell(file, args, shell) {
   return { file: executable, args: windows ? ['/d', '/s', '/c', [file, ...args].join(' ')] : ['-c', [file, ...args].join(' ')] };
 }
 function __processCwd(value) {
-  if (value === undefined) return process.cwd();
+  if (value == null) return process.cwd();
   if (value instanceof globalThis.URL) return __processString(globalThis.__fileURLToPath(value), 'cwd');
-  return __processString(value, 'cwd');
+  return __fsPath(__processString(value, 'cwd'));
 }
 // What the child sees as its own name, instead of `file`.
 function __processName(argv0) {

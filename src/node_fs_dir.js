@@ -64,9 +64,8 @@ const __opendir = (p, options, named) => {
   const path = __fsCheckedPath(p, 'path');
   const opts = typeof options === 'object' && options !== null ? options : { encoding: options };
   __dirBufferSize(opts.bufferSize);
-  const given = __fsIsBytes(p) ? p : path;
   const names = __dirReader(path, named);
-  return new Dir(given, () => __dirEntries(names(), path, given, opts));
+  return new Dir(__readdirFolder(path, path, p), () => __dirEntries(names(), path, p, opts));
 };
 const __opendirSync = (p, options) => __opendir(p, options, false);
 const __opendirNamed = (p, options) => __opendir(p, options, true); // for the async forms

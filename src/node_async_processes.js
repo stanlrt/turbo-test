@@ -66,8 +66,12 @@ function __asyncChildControl(child, name, args = {}) {
 function __asyncChildWrite(child, name, args, callback) {
   const serial = ++__asyncChildSerial;
   child._callbacks.set(serial, { fd: args.fd ?? 0, kind: name, callback: __asyncChildCapture(callback) });
+  if (child._callbacks.get(serial).fd === 0) __sendsSoon(child, () => __asyncChildSendOff(child));
   try { return Boolean(__asyncChildNative(name, { id: child._id, serial, ...args })); }
   catch (error) { __asyncChildLater(() => __asyncChildComplete(child, serial, error)); return false; }
+}
+function __asyncChildSendOff(child) {
+  for (const event of __asyncChildControl(child, 'sendOff') ?? []) __deliverHostEvent(() => child._dispatch(event));
 }
 function __asyncChildComplete(child, serial, error) {
   const entry = child._callbacks.get(serial);
@@ -307,9 +311,15 @@ function __asyncChildNotStarted(error) {
   if (number === undefined) return error;
   return Object.assign(new Error(`spawn ${error.code}`), { errno: -number, code: error.code, syscall: 'spawn' });
 }
+// An empty cwd is as good as none here. (The synchronous functions fail with it.)
+function __asyncChildRequest(file, args, options) {
+  const request = __processRequest(file, args, options);
+  request.cwd ||= process.cwd();
+  return request;
+}
 function __spawnAsync(file, args, options) {
   const normalized = __asyncChildNormalize(file, args, options);
-  const request = __processRequest(normalized.file, normalized.args, normalized.options);
+  const request = __asyncChildRequest(normalized.file, normalized.args, normalized.options);
   request.stdio = __asyncChildStdio(normalized.original); request.ipc = request.stdio.includes('ipc');
   request.detached = normalized.options.detached === true; request.serialization = normalized.options.serialization;
   return __asyncChildFollow(__asyncChildStart(request), normalized.original.signal, normalized.original.killSignal);
@@ -318,7 +328,7 @@ function __forkAsync(module, args, options) {
   const normalized = __asyncChildNormalize(module, args, options);
   const executable = normalized.options.execPath || process.execPath;
   const execArgs = __asyncChildArguments(normalized.options.execArgv || []);
-  const request = __processRequest(__processString(executable, 'execPath'), [...execArgs, normalized.file, ...normalized.args], { ...normalized.options, shell: false });
+  const request = __asyncChildRequest(__processString(executable, 'execPath'), [...execArgs, normalized.file, ...normalized.args], { ...normalized.options, shell: false });
   request.ipc = true; request.stdio = __asyncChildStdio({ stdio: __asyncChildForkStdio(normalized.original) });
   request.detached = normalized.options.detached === true; request.serialization = normalized.options.serialization;
   return __asyncChildFollow(__asyncChildStart(request), normalized.original.signal, normalized.original.killSignal);

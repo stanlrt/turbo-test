@@ -4,13 +4,15 @@
 //! descriptors beyond stderr, and to search the PATH of a given environment.
 use super::{Channel, Spawned};
 use crate::child_stdio::{self, Extra};
+use crate::reachable::Reachable;
 use serde_json::Value;
 use std::ffi::{CStr, CString};
 use std::io::{Error, Result};
 use std::mem::MaybeUninit;
 use std::os::fd::{AsRawFd, OwnedFd};
-use std::os::unix::ffi::OsStringExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::net::UnixStream;
+use std::path::Path;
 
 /// The descriptors of the child by number, and where each comes from.
 type Moves = Vec<(i32, OwnedFd)>;
@@ -26,7 +28,9 @@ pub(crate) fn start(request: &Value, channel: Option<Channel>) -> Result<(Spawne
     moves.extend(beyond.moves);
     let environment = environment(&request["env"], told.into_iter().flatten());
     let program = Program::new(request, environment)?;
-    let actions = Actions::new(&moves, request["cwd"].as_str())?;
+    let folder = request["cwd"].as_str();
+    let folder = folder.map(|path| Reachable::new(path.into()));
+    let actions = Actions::new(&moves, folder.as_deref())?;
     let attributes = Attributes::new(request["detached"].as_bool().unwrap_or(false))?;
     child.pid = program.start(&actions, &attributes)? as u32;
     Ok((child, beyond.extras))
@@ -239,24 +243,25 @@ fn missing(place: &CStr) -> bool {
 /// What the child does before it runs its program.
 struct Actions(libc::posix_spawn_file_actions_t);
 impl Actions {
-    fn new(moves: &Moves, cwd: Option<&str>) -> Result<Self> {
+    fn new(moves: &Moves, cwd: Option<&Path>) -> Result<Self> {
         let mut raw = MaybeUninit::uninit();
         // SAFETY: a successful call initializes the value.
         let mut actions = unsafe {
             check(libc::posix_spawn_file_actions_init(raw.as_mut_ptr()))?;
             Self(raw.assume_init())
         };
+        // (first, as the path can start at a descriptor that a move replaces)
+        if let Some(cwd) = cwd {
+            let cwd = CString::new(cwd.as_os_str().as_bytes())?;
+            // SAFETY: the value is initialized, and the call copies the string.
+            check(unsafe {
+                libc::posix_spawn_file_actions_addchdir_np(&mut actions.0, cwd.as_ptr())
+            })?;
+        }
         for (fd, from) in moves {
             // SAFETY: the value is initialized; the descriptors are only numbers here.
             check(unsafe {
                 libc::posix_spawn_file_actions_adddup2(&mut actions.0, from.as_raw_fd(), *fd)
-            })?;
-        }
-        if let Some(cwd) = cwd {
-            let cwd = CString::new(cwd)?;
-            // SAFETY: the value is initialized, and the call copies the string.
-            check(unsafe {
-                libc::posix_spawn_file_actions_addchdir_np(&mut actions.0, cwd.as_ptr())
             })?;
         }
         Ok(actions)

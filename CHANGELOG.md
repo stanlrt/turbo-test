@@ -80,6 +80,17 @@ All notable changes to `@miaskiewicz/turbo-test`. Format based on
 
 ### Fixed
 
+- The end of a socket or of a child's `stdin`, and what was written to a child just before, goes out before the next
+  `setImmediate`, as in Node. After I/O it came later, so a child that was then stopped with a signal had not seen its end.
+- An open `MessagePort` stays until it closes, as in Node. A garbage collection could take one that only waited for
+  messages: what was sent to it was lost, and its peer closed.
+- After `process.chdir` into a folder whose own path is longer than 4095 bytes (Linux), relative paths work in the `node:fs`
+  functions, in further `process.chdir` calls and as the `cwd` of a child process. `fs.watch`, `fs.realpath` and `fs.cp`
+  of a folder still fail there with `ENAMETOOLONG`.
+- After any `process.chdir`, `link/..` is the folder above the one that the link leads to, an empty path is `ENOENT`,
+  `fs.mkdtemp` gives back a relative name for a relative prefix, and a relative `cwd` of a child process starts at the
+  folder of the test.
+- `parentPath` of a `Dirent` and `path` of a `Dir` are the path as it was given, also after `process.chdir`.
 - The key functions of `node:crypto` check their arguments as Node does, in its order and with its codes. They read
   PKCS#8 of version 2, a PEM with text around it, an `ArrayBuffer` and a text with an `encoding`, and
   `generateKeyPair` writes JWK. An error of `sign` or `verify` goes to their callback. `crypto.diffieHellman` throws

@@ -11,6 +11,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::reachable::Reachable;
+
 /// Allocate a `v8::String` from a Rust `&str` or panic. Collapses the OOM-guard pattern
 /// `let Some(x) = v8::String::new(scope, s) else { return; };` (which ran 3 lines, two of
 /// them unreachable in test scope) to a single call. V8 string allocation only returns None
@@ -14883,7 +14885,7 @@ fn fs_temp_directory_with(
     for _ in 0..128 {
         let suffix = suffix().map_err(|e| (e, prefix.to_owned()))?;
         let path = with_suffix(prefix, &suffix);
-        match fs_private_directory(&path) {
+        match fs_private_directory(&Reachable::new(path.clone())) {
             Ok(()) => return Ok(path),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err((e, path)),
@@ -14900,7 +14902,7 @@ fn fs_mkdtemp(
     args: v8::FunctionCallbackArguments,
     mut rv: v8::ReturnValue,
 ) {
-    let prefix = crate::fs_path::path(scope, args.get(0));
+    let prefix = crate::fs_path::plain(scope, args.get(0));
     match fs_temp_directory(&prefix) {
         Ok(path) => rv.set(crate::fs_path::string(scope, path.as_os_str()).into()),
         Err((error, path)) => {
@@ -15017,9 +15019,10 @@ pub(crate) fn throw_fs_dest_error(
     scope: &mut v8::PinScope,
     error: &std::io::Error,
     syscall: &str,
-    source: &Path,
-    destination: &Path,
+    source: &Reachable,
+    destination: &Reachable,
 ) {
+    let (source, destination) = (source.full(), destination.full());
     let (source, destination) = (source.to_string_lossy(), destination.to_string_lossy());
     let (code, description) = errno_name(error).unwrap_or(("EIO", "i/o error"));
     let message = format!("{code}: {description}, {syscall} '{source}' -> '{destination}'");
@@ -15062,14 +15065,14 @@ fn fs_symlink_sync(
     args: v8::FunctionCallbackArguments,
     _rv: v8::ReturnValue,
 ) {
-    let target = crate::fs_path::path(scope, args.get(0));
+    let target = crate::fs_path::plain(scope, args.get(0));
     let path = crate::fs_path::path(scope, args.get(1));
     #[cfg(unix)]
-    let res = std::os::unix::fs::symlink(&target, &path);
+    let res = std::os::unix::fs::symlink(&target, &*path);
     #[cfg(not(unix))]
-    let res = std::os::windows::fs::symlink_file(&target, &path);
+    let res = std::os::windows::fs::symlink_file(&target, &*path);
     if let Err(e) = res {
-        let (target, path) = (target.to_string_lossy(), path.to_string_lossy());
+        let (target, path) = (target.to_string_lossy(), path.full().to_string_lossy());
         let (code, desc) = errno_name(&e).unwrap_or(("EIO", "i/o error"));
         let msg = format!("{code}: {desc}, symlink '{target}' -> '{path}'");
         let msg = v8::String::new(scope, &msg).unwrap();
@@ -15139,12 +15142,12 @@ fn fs_readlink(
     mut rv: v8::ReturnValue,
 ) {
     let path = crate::fs_path::path(scope, args.get(0));
-    match std::fs::read_link(&path) {
+    match std::fs::read_link(&*path) {
         Ok(target) => {
             let value = crate::fs_path::string(scope, target.as_os_str());
             rv.set(value.into());
         }
-        Err(error) => throw_fs_error(scope, &error, "readlink", &path),
+        Err(error) => throw_fs_error(scope, &error, "readlink", path.full()),
     }
 }
 
@@ -15153,7 +15156,7 @@ fn fs_realpath(
     args: v8::FunctionCallbackArguments,
     mut rv: v8::ReturnValue,
 ) {
-    let path = crate::fs_path::path(scope, args.get(0));
+    let path = crate::fs_path::plain(scope, args.get(0));
     match crate::canon::canonicalize(&path) {
         Ok(real) => {
             let value = crate::fs_path::string(scope, real.as_os_str());
@@ -15172,9 +15175,9 @@ fn fs_read_file(
 ) {
     use std::io::Read;
     let p = crate::fs_path::path(scope, args.get(0));
-    let mut file = match std::fs::File::open(&p) {
+    let mut file = match std::fs::File::open(&*p) {
         Ok(f) => f,
-        Err(e) => return throw_fs_error(scope, &e, "open", &p),
+        Err(e) => return throw_fs_error(scope, &e, "open", p.full()),
     };
     let mut bytes = Vec::new();
     if let Err(e) = file.read_to_end(&mut bytes) {
@@ -15221,9 +15224,9 @@ fn fs_write_file(
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, mode);
     #[cfg(not(unix))]
     let _ = mode;
-    let mut file = match options.open(&p) {
+    let mut file = match options.open(&*p) {
         Ok(file) => file,
-        Err(e) => return throw_fs_error(scope, &e, "open", &p),
+        Err(e) => return throw_fs_error(scope, &e, "open", p.full()),
     };
     // a failing write (EFBIG past RLIMIT_FSIZE, a full disk) is Node's `write` error: no path
     if let Err(e) = file.write_all(&bytes) {
@@ -15254,18 +15257,18 @@ fn fs_mkdir(
     let first = p
         .ancestors()
         .take_while(|a| recursive && !a.as_os_str().is_empty() && !a.exists())
-        .last()
-        .map(Path::to_path_buf);
+        .last();
     let mut builder = std::fs::DirBuilder::new();
     builder.recursive(recursive);
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, mode);
     #[cfg(not(unix))]
     let _ = mode;
-    if let Err(e) = builder.create(&p) {
-        return throw_fs_error(scope, &e, "mkdir", &p);
+    if let Err(e) = builder.create(&*p) {
+        return throw_fs_error(scope, &e, "mkdir", p.full());
     }
     if let Some(first) = first {
+        let first = p.full_parent(first);
         rv.set(crate::fs_path::string(scope, first.as_os_str()).into());
     }
 }
@@ -15276,12 +15279,12 @@ fn fs_remove(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, _rv:
     let p = crate::fs_path::path(scope, args.get(0));
     let op = args.get(1).to_rust_string_lossy(scope);
     let res = match op.as_str() {
-        "rmdir" => std::fs::remove_dir(&p),
-        "unlink" => std::fs::remove_file(&p),
-        _ => std::fs::remove_dir_all(&p),
+        "rmdir" => std::fs::remove_dir(&*p),
+        "unlink" => std::fs::remove_file(&*p),
+        _ => std::fs::remove_dir_all(&*p),
     };
     if let Err(e) = res {
-        throw_fs_error(scope, &e, &op, &p);
+        throw_fs_error(scope, &e, &op, p.full());
     }
 }
 
@@ -15321,11 +15324,11 @@ fn fs_readdir(
     // fs.opendir names its own syscall, and Node's error for it carries the path in the async forms only
     let opendir = args.get(1).is_string();
     let named = args.get(2).is_true();
-    let entries = match std::fs::read_dir(&p) {
+    let entries = match std::fs::read_dir(&*p) {
         Ok(entries) => entries,
         Err(e) if opendir && !named => return throw_fs_error_at(scope, &e, "opendir", None),
-        Err(e) if opendir => return throw_fs_error(scope, &e, "opendir", &p),
-        Err(e) => return throw_fs_error(scope, &e, "scandir", &p),
+        Err(e) if opendir => return throw_fs_error(scope, &e, "opendir", p.full()),
+        Err(e) => return throw_fs_error(scope, &e, "scandir", p.full()),
     };
     let mut list: Vec<(std::ffi::OsString, u32)> = entries
         .flatten()
@@ -15353,13 +15356,13 @@ fn fs_stat(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv
     let p = crate::fs_path::path(scope, args.get(0));
     let lstat = args.get(1).boolean_value(scope);
     let res = if lstat {
-        std::fs::symlink_metadata(&p)
+        std::fs::symlink_metadata(&*p)
     } else {
-        std::fs::metadata(&p)
+        std::fs::metadata(&*p)
     };
     let m = match res {
         Ok(m) => m,
-        Err(e) => return throw_fs_error(scope, &e, if lstat { "lstat" } else { "stat" }, &p),
+        Err(e) => return throw_fs_error(scope, &e, if lstat { "lstat" } else { "stat" }, p.full()),
     };
     if args.get(2).boolean_value(scope) {
         rv.set(bigint_stats(scope, &m).into());

@@ -2,6 +2,7 @@
 //! other end, and a read or a write of a pipe, a socket or a terminal for whoever is there. Each one
 //! runs on a thread of its own, as on a thread of libuv's pool, and wakes the loop when it is over.
 //! The calls on all other files are done at the call, see src/node_fs_waits.js.
+use crate::reachable::Reachable;
 use crate::runner::{throw_fs_error, throw_fs_error_at};
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -14,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 enum Call {
-    Open(PathBuf, i32, u32),
+    Open(Reachable, i32, u32),
     Read(File, usize, i64),
     Write(File, Vec<u8>, i64),
 }
@@ -130,7 +131,7 @@ impl Call {
     }
     fn path(&self) -> Option<PathBuf> {
         match self {
-            Call::Open(path, ..) => Some(path.clone()),
+            Call::Open(path, ..) => Some(path.full().to_path_buf()),
             _ => None,
         }
     }

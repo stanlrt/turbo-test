@@ -749,6 +749,11 @@ impl Process {
                 self.input_end = Some(args["serial"].as_u64().unwrap_or(0));
                 Ok(Value::Null)
             }
+            "sendOff" => {
+                let mut events = Vec::new();
+                self.write_input(&mut events);
+                Ok(events.into())
+            }
             "closeInput" => {
                 self.input.take();
                 self.writes.clear();
