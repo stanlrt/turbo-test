@@ -335,11 +335,11 @@ test('DecompressionStream reads zlib output', async () => {
   }
 });
 test('rejects bad formats, chunks and corrupt data with TypeError', async () => {
-  expect(() => new web.CompressionStream('brotli')).toThrow(TypeError);
+  expect(() => new web.CompressionStream('zstd')).toThrow(TypeError);
   expect(() => new web.DecompressionStream('zip')).toThrow(TypeError);
   const bad = new web.CompressionStream('gzip');
   const writer = bad.writable.getWriter();
-  await expect(writer.write('text')).rejects.toBeInstanceOf(TypeError);
+  await expect(writer.write(1)).rejects.toBeInstanceOf(TypeError);
   const corrupt = new web.DecompressionStream('gzip');
   const w = corrupt.writable.getWriter();
   w.write(Buffer.from('this is not gzip data')).catch(() => {});
@@ -420,7 +420,16 @@ fn run_in(name: &str, env: &str, file: (&str, &str), passed: u64) {
         p.file("jest.config.cjs", &config);
     }
     let env_arg = format!("--environment={env}");
-    let args = ["--jobs", "1", "--reporter", "json", &env_arg];
+    // the messages in these tests are Node 24's; tests/web_streams.rs has both levels
+    let args = [
+        "--jobs",
+        "1",
+        "--reporter",
+        "json",
+        "--node-features",
+        "24",
+        &env_arg,
+    ];
     let run = turbo_test(&p.dir, &args, &[]);
     assert_eq!(run.code, Some(0), "{env}: {}", run.all());
     let report = json_report(&run);

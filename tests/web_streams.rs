@@ -5,7 +5,12 @@ mod common;
 use common::{json_report, repo_root, turbo_test, Project};
 
 /// The fixtures and how many tests each has.
-const FIXTURES: [(&str, &str, u64); 2] = [
+const FIXTURES: [(&str, &str, u64); 3] = [
+    (
+        "compression.test.cjs",
+        include_str!("data/web-streams/compression.test.cjs"),
+        7,
+    ),
     (
         "streams.test.cjs",
         include_str!("data/web-streams/streams.test.cjs"),
@@ -54,7 +59,8 @@ fn node_passes_the_fixtures() {
 
 #[test]
 fn streams_and_adapters_match_node_in_every_mode() {
-    passes(&[], &[]);
+    passes(&["--node-features", "22"], &[]);
+    passes(&["--node-features", "24"], &[]);
     passes(&[], &[("TURBO_VITE_HOST", "1")]);
     passes(&[], &[("TURBO_VITE_MODULES", "1")]);
 }

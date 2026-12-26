@@ -78,6 +78,9 @@ All notable changes to `@miaskiewicz/turbo-test`. Format based on
 
 ### Fixed
 
+- `CompressionStream` and `DecompressionStream` take the `brotli` format and string chunks, as Node does, and refuse
+  shared memory. Chunks, messages and trailing bytes follow the Node level: at 22 an `ArrayBuffer` without a view is
+  refused and a second gzip member is read, at 24 it is the other way round.
 - `rejectGarbageAfterEnd` of `node:zlib` follows the Node level. Below `--node-features 24`, as in Node 22, a second
   gzip member is read, the sync helpers ignore the option and so does a value that is no boolean. At 24 nothing
   of this changes. At every level a stream now gives the data that came before the junk, the Brotli decoder takes the

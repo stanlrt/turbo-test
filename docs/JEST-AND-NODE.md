@@ -159,11 +159,12 @@ loopback HTTP controls run in the Node profile.
 objects (Node 16.5, stable 21): `ReadableStream`, `WritableStream`, `TransformStream`, their
 default readers, writers and controllers, `CountQueuingStrategy`, `ByteLengthQueuingStrategy`,
 `TextEncoderStream`, `TextDecoderStream`, `CompressionStream` and `DecompressionStream`
-(`gzip`, `deflate`, `deflate-raw`). A strategy's `size()` sets the desired size of readable and
+(`gzip`, `deflate`, `deflate-raw`, `brotli`). A strategy's `size()` sets the desired size of readable and
 writable streams. The compression streams wrap the streaming zlib classes; a DOM environment
 activates the Node backend when one is first constructed. `DecompressionStream` rejects bytes
 after the end of a stream through the zlib `rejectGarbageAfterEnd` option, and reports a failed
-codec as Node does. Not supported:
+codec as Node does. Below `--node-features 24` they are Node 22's: an `ArrayBuffer` without a view is
+no chunk, and only `gzip` and `deflate` reject bytes after the end. Not supported:
 `ReadableStreamBYOBReader`, `ReadableStreamBYOBRequest` and `ReadableByteStreamController`,
 because `ReadableStream` has no `type: 'bytes'` source or BYOB reader.
 

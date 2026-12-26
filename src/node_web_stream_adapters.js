@@ -11,11 +11,13 @@ function __adaptOptions(options) {
   if (options === null || typeof options !== 'object') throw __webTypeError('options', 'of type object', options);
   return options;
 }
+// Node 22 leaves the errors of the Brotli decoder as they are.
+const __adaptIsCodecError = (code) => /^Z_(?!OK$|STREAM_END$)/.test(code) || (globalThis.__ttNodeFeatures >= 24 && /^ERR__ERROR_/.test(code));
 // What a codec or a stream that closed early reports, as the web streams' own kind of error.
 function __adaptError(error) {
   const code = error?.code;
   if (code === 'ERR_STREAM_PREMATURE_CLOSE') return Object.assign(__abortError(), { cause: error });
-  if (/^(?:Z_(?!OK$|STREAM_END$)|ERR__ERROR_)/.test(code)) return Object.assign(new TypeError(undefined, { cause: error }), { code });
+  if (__adaptIsCodecError(code)) return Object.assign(new TypeError(undefined, { cause: error }), { code });
   return error;
 }
 // Calls back once the stream has ended or failed; an 'error' that comes after that has a listener.
@@ -91,14 +93,13 @@ function __adaptWritableEnd(adapter, error) {
   if (adapter.controller !== undefined) adapter.controller.error(error || __abortError());
   adapter.controller = undefined;
 }
-// A chunk that the stream refuses fails the stream too when `hooks` say so: its readable side would
-// wait for ever.
+// `hooks` can refuse a chunk, and say that a refused chunk fails the stream too: its readable side
+// would wait for ever.
 function __adaptWrite(stream, adapter, hooks, chunk) {
-  if (hooks.validate === undefined) return __adaptWriteChunk(stream, adapter, chunk);
   try {
-    hooks.validate(chunk);
+    hooks.validate?.(chunk);
     return __adaptWriteChunk(stream, adapter, chunk);
-  } catch (error) { __destroyStream(stream, error); throw error; }
+  } catch (error) { if (hooks.failsStream) __destroyStream(stream, error); throw error; }
 }
 function __adaptWriteChunk(stream, adapter, chunk) {
   const { objectMode } = stream._ws;
