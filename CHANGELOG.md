@@ -80,6 +80,8 @@ All notable changes to `@miaskiewicz/turbo-test`. Format based on
 
 ### Fixed
 
+- `node:sqlite`: without `--node-features 24`, a statement that runs while its iterator is open restarts the iterator, as in
+  Node 22. The iterator failed as in Node 24.
 - `node:sqlite`: `prepare()` accepts SQL without a statement as Node 22 does, unless `--node-features` is 24 or 26: what
   it gives says that it was finalized.
 - `node:sqlite` works while a test has replaced `JSON.parse`, `JSON.stringify` or `Buffer`.

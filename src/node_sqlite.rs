@@ -677,7 +677,7 @@ fn query(request: &Request) -> Result<Json, Fault> {
 }
 
 /// `iterate`: bind the statement and leave it unstepped. Its iterators know by the generation
-/// whether they are still the last one.
+/// whether they are still the last one. In Node 22 all of them step the same statement.
 fn iterate(request: &Request) -> Result<Json, Fault> {
     let statement = idle_statement(request)?;
     statement.restart(request)?;
@@ -687,7 +687,7 @@ fn iterate(request: &Request) -> Result<Json, Fault> {
 /// `next`: one more row, or `{"done": true}`.
 fn next(request: &Request) -> Result<Json, Fault> {
     let statement = idle_statement(request)?;
-    if number(request, "generation") != statement.generation() {
+    if node_at_least(24) && number(request, "generation") != statement.generation() {
         return Err(Fault::state("iterator was invalidated"));
     }
     let _busy = statement.occupy();

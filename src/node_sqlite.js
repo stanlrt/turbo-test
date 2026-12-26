@@ -382,7 +382,6 @@ const __sqlite = (() => {
   class StatementSyncIterator extends IteratorBase {
     #call;
     #flags;
-    #columns;
     #finished = false;
 
     constructor(token, call, flags) {
@@ -395,11 +394,12 @@ const __sqlite = (() => {
       if (this.#finished) return this.return();
       const reply = this.#call('next');
       if (reply.done) {
-        this.#finished = true;
+        this.#finished = nodeAtLeast(24); // Node 22 begins again
         return iteratorResult(null, true);
       }
-      if (reply.columns) this.#columns = reply.columns;
-      return iteratorResult(shapeRow(this.#columns, reply.row, this.#flags.returnArrays), false);
+      // (kept with the flags of the statement: in Node 22 its iterators share the rows)
+      if (reply.columns) this.#flags.columns = reply.columns;
+      return iteratorResult(shapeRow(this.#flags.columns, reply.row, this.#flags.returnArrays), false);
     }
     // After the end it only asks whether the statement is still there.
     return() {

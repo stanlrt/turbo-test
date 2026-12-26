@@ -17,3 +17,19 @@ test('SQL without a statement is prepared, and cannot run', () => {
     for (const use of [() => statement.get(), () => statement.run(), () => statement.sourceSQL]) assert.throws(use, finalized);
   }
 });
+
+test('the iterators of a statement step it together, and begin again', () => {
+  const statement = memory().prepare('SELECT 1 AS n UNION ALL SELECT 2 UNION ALL SELECT 3');
+  const first = statement.iterate();
+  const next = (iterator) => iterator.next().value?.n;
+  assert.equal(next(first), 1);
+  const second = statement.iterate();
+  assert.deepEqual([next(second), next(first), next(second), next(first)], [1, 2, 3, undefined]);
+  assert.deepEqual([next(first), next(second)], [1, 2], 'after the end');
+  for (const use of [() => statement.get(), () => statement.all(), () => statement.run()]) {
+    use();
+    assert.equal(next(first), 1);
+  }
+  first.return();
+  assert.deepEqual([next(first), next(second)], [undefined, 1]);
+});
