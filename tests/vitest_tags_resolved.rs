@@ -164,25 +164,14 @@ fn tags_filter_runs_only_the_matching_tests_of_a_function_config() {
     assert!(!ran(&p, "ran-live"), "the live test ran: {}", run.all());
 }
 
-/// Without `TURBO_VITE_HOST=1` (or `TURBO_VITE_MODULES=1`) the config is only parsed: a tag
-/// option that is not a literal is an error, and no test runs.
+/// A config that is no literal is evaluated without `TURBO_VITE_HOST=1` too.
 #[test]
-fn without_the_vite_host_a_non_literal_tag_option_is_an_error() {
-    let p = live_project("tags-resolved-live-parsed");
+fn the_config_is_also_evaluated_without_the_variable() {
+    let p = live_project("tags-resolved-live-asked");
     let run = turbo_test(&p.dir, &["--reporter", "json"], &[]);
-    assert_eq!(run.code, Some(1), "{}", run.all());
+    assert_eq!(run.code, Some(0), "{}", run.all());
     assert!(!ran(&p, "ran-live"), "the live test ran: {}", run.all());
-    assert!(!ran(&p, "ran-host"), "{}", run.all());
-    let message = &json_report(&run)["testResults"][0]["message"];
-    let message = message.as_str().unwrap();
-    assert!(
-        message.starts_with("Cannot read the tag \"live\" from the config: vitest.config.ts:3:"),
-        "{message}"
-    );
-    assert!(
-        message.contains("option `skip` is `!LIVE`, which this runner cannot evaluate"),
-        "{message}"
-    );
+    assert!(ran(&p, "ran-host"), "{}", run.all());
 }
 
 #[test]

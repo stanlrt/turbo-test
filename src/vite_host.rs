@@ -60,6 +60,9 @@ pub struct Given<'a> {
     pub dir: Option<&'a Path>,
     /// `--root`; without it the `root` of the config applies.
     pub root: Option<&'a Path>,
+    pub environment: Option<&'a str>,
+    /// The host tells why it fails, and does not print it.
+    pub tells_failure: bool,
 }
 
 /// Resolve the config for a run in `folder` (and an explicit `--config` or `--mode`), write it under `out_dir` and
@@ -72,7 +75,9 @@ pub fn resolve(folder: &Path, given: Given, out_dir: &Path) -> Result<PathBuf, S
     let (held, config) = hold_host(folder, given, &script)?;
     *HELD.lock().unwrap_or_else(|e| e.into_inner()) = Some(held);
     let resolved = out_dir.join("resolved-config.json");
-    crate::resolved_config::parse(&config)?;
+    if !given.tells_failure {
+        crate::resolved_config::parse(&config)?;
+    }
     std::fs::write(&resolved, config.trim_end())
         .map_err(|e| format!("cannot write {}: {e}", resolved.display()))?;
     Ok(resolved)
@@ -119,13 +124,23 @@ fn hold_host(folder: &Path, given: Given, script: &Path) -> Result<(Service, Str
     let mut command = host_command(folder, given, script, "--hold");
     let mut service = start_host(&mut command)?;
     if let Ok(config) = read_protocol_line(&mut service.replies) {
-        return Ok((service, config));
+        return match failure(&config) {
+            Some(why) => Err(why),
+            None => Ok((service, config)),
+        };
     }
     let status = service
         ._child
         .wait()
         .map_err(|e| format!("cannot wait for the Vite config host: {e}"))?;
     Err(format!("the Vite config host failed ({status})"))
+}
+
+/// Why the host failed, when its first line says so.
+fn failure(first: &str) -> Option<String> {
+    let is_failure = first.starts_with("{\"failed\"");
+    let reply: Value = is_failure.then(|| serde_json::from_str(first).ok())??;
+    Some(reply["failed"].as_str()?.to_string())
 }
 
 fn host_command(folder: &Path, given: Given, script: &Path, task: &str) -> Command {
@@ -146,6 +161,12 @@ fn host_command(folder: &Path, given: Given, script: &Path, task: &str) -> Comma
     }
     if let Some(root) = given.root {
         command.arg("--root").arg(root);
+    }
+    if let Some(environment) = given.environment {
+        command.arg("--environment").arg(environment);
+    }
+    if given.tells_failure {
+        command.arg("--tell-failure");
     }
     command
 }
@@ -311,6 +332,7 @@ struct ServeSpec {
     /// The folder of the run.
     folder: PathBuf,
     root: Option<PathBuf>,
+    environment: Option<String>,
     config: Option<PathBuf>,
     mode: Option<String>,
     dir: Option<PathBuf>,
@@ -323,6 +345,8 @@ impl ServeSpec {
             mode: self.mode.as_deref(),
             dir: self.dir.as_deref(),
             root: self.root.as_deref(),
+            environment: self.environment.as_deref(),
+            tells_failure: false,
         }
     }
 }
@@ -478,6 +502,7 @@ pub fn serve(
     let spec = ServeSpec {
         folder: folder.to_path_buf(),
         root: given.root.map(Path::to_path_buf),
+        environment: given.environment.map(String::from),
         config: given.config.map(Path::to_path_buf),
         mode: given.mode.map(String::from),
         dir: given.dir.map(Path::to_path_buf),

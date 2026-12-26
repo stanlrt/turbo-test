@@ -1,0 +1,421 @@
+//! A config that is not a literal: the project's own Vitest reads it, and the run has the files, the
+//! tests and the options that Vitest has. The expected results are those of Vitest 5.1.2.
+#![cfg(unix)]
+
+mod common;
+use common::{json_report, repo_root, turbo_test, Project, Run};
+use serde_json::Value;
+
+const PASSES: &str = "import { it } from 'vitest'\nit('x', () => {})\n";
+const TAGGED: &str = "import { it } from 'vitest'
+it('tagged', { tags: ['a'] }, () => {})
+it('plain', () => {})
+";
+const HELPERS: &str = "import { configDefaults, defineConfig, mergeConfig } from 'vitest/config'\n";
+
+/// A project without Vitest.
+fn bare(name: &str, config: &str, files: &[(&str, &str)]) -> Project {
+    let p = Project::new(&format!("ask-{name}"));
+    p.file("package.json", "{ \"type\": \"module\" }\n");
+    p.file("vitest.config.ts", config);
+    for (path, source) in files {
+        p.file(path, source);
+    }
+    p
+}
+
+fn project(name: &str, config: &str, files: &[(&str, &str)]) -> Project {
+    let p = bare(name, config, files);
+    let modules = p.dir.join("node_modules");
+    std::os::unix::fs::symlink(repo_root().join("node_modules"), modules).unwrap();
+    p
+}
+
+fn run(p: &Project, flags: &[&str], env: &[(&str, &str)]) -> Run {
+    let args = [&["--reporter", "json"], flags].concat();
+    turbo_test(&p.dir, &args, env)
+}
+
+/// The files of the run.
+fn files(p: &Project, run: &Run) -> Vec<String> {
+    let report = json_report(run);
+    let files = report["testResults"].as_array().unwrap().iter();
+    let root = p.dir.canonicalize().unwrap();
+    let name = |file: &Value| {
+        let path = std::path::Path::new(file["name"].as_str().unwrap());
+        let path = path.canonicalize().unwrap();
+        path.strip_prefix(&root).unwrap().display().to_string()
+    };
+    let mut files: Vec<String> = files.map(name).collect();
+    files.sort();
+    files
+}
+
+/// The names of the tests that passed.
+fn passed(run: &Run) -> Vec<String> {
+    let report = json_report(run);
+    let files = report["testResults"].as_array().unwrap().iter();
+    let tests = files.flat_map(|file| file["assertionResults"].as_array().unwrap());
+    let passed = tests.filter(|test| test["status"] == "passed");
+    passed
+        .map(|test| test["title"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn the_files_are_those_of_vitest() {
+    let base = "export default { test: { include: ['src/**/*.test.ts'] } }\n";
+    let helper = "import { defineConfig } from 'vitest/config'
+export const pass = (config: any) => config
+export const wrap = (options: any) => defineConfig({ test: { exclude: ['src/**', '**/node_modules/**'], ...options } })
+export const curry = (mode: string) => (config: any) => mode === 'e2e' ? {} : config
+export const second = (_: any, config: any) => config
+";
+    let tree = [
+        ("a.test.ts", PASSES),
+        ("src/b.test.ts", PASSES),
+        ("tests/c.test.ts", PASSES),
+        ("e2e/d.ts", PASSES),
+        ("base.ts", base),
+        ("helper.ts", helper),
+    ];
+    let cases: &[(&str, &str, &[&str])] = &[
+        (
+            "function",
+            "HELPERS;export default defineConfig(({ mode }) => ({ test: { include: mode === 'e2e' ? ['e2e/*.ts'] : ['src/**/*.test.ts'] } }))",
+            &["src/b.test.ts"],
+        ),
+        (
+            "returns",
+            "HELPERS;export default defineConfig(({ mode }) => { if (mode === 'e2e') return { test: { include: ['e2e/*.ts'] } }; return { test: { include: ['tests/**'] } } })",
+            &["tests/c.test.ts"],
+        ),
+        (
+            "async",
+            "HELPERS;export default defineConfig(async () => ({ test: { include: await Promise.resolve(['tests/**']) } }))",
+            &["tests/c.test.ts"],
+        ),
+        (
+            "unset",
+            "export default { test: { include: process.env.NOPE ? ['e2e/*.ts'] : ['src/**/*.test.ts'] } }",
+            &["src/b.test.ts"],
+        ),
+        (
+            "merge",
+            "HELPERS;import base from './base'\nexport default mergeConfig(base, defineConfig({ test: { include: ['tests/**'] } }))",
+            &["src/b.test.ts", "tests/c.test.ts"],
+        ),
+        (
+            "spread",
+            "import base from './base'\nexport default { ...base, test: { ...base.test, environment: 'node' } }",
+            &["src/b.test.ts"],
+        ),
+        (
+            "condition",
+            "export default { test: { include: ['src/**/*.test.ts'], ...(process.env.NOPE ? {} : { include: ['tests/**'] }) } }",
+            &["tests/c.test.ts"],
+        ),
+        (
+            "concat",
+            "HELPERS;export default { test: { exclude: configDefaults.exclude.concat(['src/**']) } }",
+            &["a.test.ts", "tests/c.test.ts"],
+        ),
+        (
+            "changed",
+            "const include = ['src/**/*.test.ts']\ninclude.push('tests/**')\nexport default { test: { include } }",
+            &["src/b.test.ts", "tests/c.test.ts"],
+        ),
+        (
+            "later",
+            "const config: any = { test: {} }\nconfig.test.include = ['src/**/*.test.ts']\nexport default config",
+            &["src/b.test.ts"],
+        ),
+        (
+            "mapped",
+            "export default { test: { include: ['src', 'tests'].map((dir) => `${dir}/**/*.test.ts`) } }",
+            &["src/b.test.ts", "tests/c.test.ts"],
+        ),
+        (
+            "passed",
+            "import { pass } from './helper'\nexport default pass({ test: { include: ['src/**/*.test.ts'] } })",
+            &["src/b.test.ts"],
+        ),
+        (
+            "wrapped",
+            "import { wrap } from './helper'\nexport default wrap({ include: ['**/*.test.ts'] })",
+            &["a.test.ts", "tests/c.test.ts"],
+        ),
+        (
+            "curried",
+            "import { curry } from './helper'\nexport default curry('e2e')({ test: { include: ['src/**/*.test.ts'] } })",
+            &["a.test.ts", "src/b.test.ts", "tests/c.test.ts"],
+        ),
+        (
+            "second",
+            "import { second } from './helper'\nexport default second({ test: { include: ['e2e/*.ts'] } }, { test: { include: ['tests/**'] } })",
+            &["tests/c.test.ts"],
+        ),
+        (
+            "repeated",
+            "export default { test: { include: ['e2e/*.ts'], include: ['src/**/*.test.ts'] } }",
+            &["src/b.test.ts"],
+        ),
+        (
+            "root",
+            "export default { root: './src', test: { include: ['**/*.test.ts'] } }",
+            &["src/b.test.ts"],
+        ),
+        (
+            "dir",
+            "import { fileURLToPath } from 'node:url'\nexport default { test: { dir: fileURLToPath(new URL('./tests', import.meta.url)) } }",
+            &["tests/c.test.ts"],
+        ),
+    ];
+    for (name, config, expected) in cases {
+        let p = project(name, &config.replace("HELPERS;", HELPERS), &tree);
+        let run = run(&p, &[], &[]);
+        assert_eq!(files(&p, &run), *expected, "{name}: {}", run.all());
+        assert_eq!(run.code, Some(0), "{name}: {}", run.all());
+    }
+}
+
+#[test]
+fn the_tags_are_those_of_vitest() {
+    const TAGS: &str = "{ test: { tags: [{ name: 'a' }, { name: 'smoke' }] } }";
+    const SMOKE: &str =
+        "{ test: { tags: [{ name: 'a' }, { name: 'smoke' }], tagsFilter: ['smoke'] } }";
+    let cases: &[(&str, &str, &[&str])] = &[
+        (
+            "undefined",
+            "export default { test: { tags: undefined, tagsFilter: undefined, strictTags: false } }",
+            &["tagged", "plain"],
+        ),
+        (
+            "mode",
+            "HELPERS;export default defineConfig(({ mode }) => { if (mode !== 'smoke') return {}; return SMOKE })",
+            &[],
+        ),
+        (
+            "known",
+            "HELPERS;export default defineConfig(({ mode }) => mode === 'smoke' ? SMOKE : TAGS)",
+            &["tagged", "plain"],
+        ),
+        (
+            "and",
+            "export default { test: { ...TAGS.test, ...(process.env.NOPE && { tagsFilter: ['smoke'] }) } }",
+            &["tagged", "plain"],
+        ),
+        (
+            "ternary",
+            "export default { test: { tags: [{ name: 'a' }], ...(process.env.NOPE ? { tags: [] } : {}) } }",
+            &["tagged", "plain"],
+        ),
+        (
+            "var",
+            "for (const m of [] as any[]) { var extra: any = SMOKE.test }\nexport default { test: { ...TAGS.test, ...extra } }",
+            &["tagged", "plain"],
+        ),
+        (
+            "deleted",
+            "const config: any = SMOKE\ndelete config.test.tagsFilter\nexport default config",
+            &["tagged", "plain"],
+        ),
+        (
+            "alias",
+            "const config: any = TAGS\nconst test = config.test\ntest.tagsFilter = ['a']\nexport default config",
+            &["tagged"],
+        ),
+        (
+            "key",
+            "const key = 'tagsFilter'\nexport default { test: { ...TAGS.test, [key]: ['a'] } }",
+            &["tagged"],
+        ),
+        (
+            "generator",
+            "const more = function* () { return SMOKE.test }\nexport default { test: { ...TAGS.test, ...more() } }",
+            &["tagged", "plain"],
+        ),
+        (
+            "strict",
+            "export default { test: { strictTags: !process.env.NOPE } }",
+            &[],
+        ),
+        (
+            "loose",
+            "export default { test: { strictTags: !!process.env.NOPE } }",
+            &["tagged", "plain"],
+        ),
+        (
+            "skipped",
+            "export default { test: { tags: [{ name: 'a', skip: !process.env.NOPE }] } }",
+            &["plain"],
+        ),
+    ];
+    for (name, config, expected) in cases {
+        let config = config.replace("HELPERS;", HELPERS);
+        let config = config.replace("SMOKE", SMOKE).replace("TAGS", TAGS);
+        let p = project(&format!("tags-{name}"), &config, &[("a.test.ts", TAGGED)]);
+        let run = run(&p, &[], &[]);
+        assert_eq!(passed(&run), *expected, "{name}: {}", run.all());
+    }
+}
+
+/// A missing Node: Vitest cannot be asked.
+const NO_NODE: (&str, &str) = ("TURBO_NODE", "/missing/node");
+
+#[test]
+fn a_literal_config_does_not_start_vitest() {
+    let config = "import { resolve } from 'node:path'
+import { configDefaults, defineConfig } from 'vitest/config'
+const timeout = 1000
+export default defineConfig({
+  plugins: [((options: any) => ({ name: 'p', options }))({ include: ['x'] })],
+  resolve: { alias: { '@': resolve(__dirname, 'src') } },
+  test: {
+    include: ['**/*.test.ts'],
+    exclude: [...configDefaults.exclude, 'dist/**'],
+    dir: resolve(__dirname, 'src'),
+    testTimeout: timeout,
+  },
+})
+";
+    let tree = [("a.test.ts", PASSES), ("src/b.test.ts", PASSES)];
+    let p = project("literal", config, &tree);
+    let literal = run(&p, &[], &[NO_NODE]);
+    assert_eq!(files(&p, &literal), ["src/b.test.ts"], "{}", literal.all());
+    assert!(!literal.all().contains("turbo-test:"), "{}", literal.all());
+    p.file(
+        "vitest.config.ts",
+        &config.replace("'dist/**'", "'dist/' + '**'"),
+    );
+    let asked = run(&p, &[], &[NO_NODE]);
+    assert_eq!(asked.code, Some(1), "{}", asked.all());
+}
+
+#[test]
+fn without_vitest_a_setting_that_could_hide_tests_stops_the_run() {
+    for (option, setting, flags) in [
+        ("include: ['*.test.ts'].concat()", "include", &[][..]),
+        (
+            "allowOnly: !process.env.NOPE",
+            "allowOnly",
+            &["--allowOnly"][..],
+        ),
+        (
+            "strictTags: !process.env.NOPE",
+            "strictTags",
+            &["--strictTags"][..],
+        ),
+        (
+            "tags: [{ name: 'a' }], tagsFilter: [].concat()",
+            "tagsFilter",
+            &["--tagsFilter=!a"][..],
+        ),
+        (
+            "tags: [{ name: 'a', skip: !process.env.NOPE }]",
+            "tags",
+            &[][..],
+        ),
+        ("projects: ['packages/*']", "projects", &[][..]),
+        (
+            "coverage: { thresholds: { lines: +90 } }",
+            "coverage.thresholds",
+            &["--no-coverage"][..],
+        ),
+    ] {
+        let config = format!("export default {{ test: {{ {option} }} }}\n");
+        let p = bare(
+            &format!("stop-{setting}"),
+            &config,
+            &[("a.test.ts", PASSES)],
+        );
+        let stopped = run(&p, &[], &[]);
+        assert_eq!(stopped.code, Some(1), "{setting}: {}", stopped.all());
+        let what = format!("cannot read test.{setting} from the config, so tests or failures could be missed: vitest.config.ts:1:");
+        assert!(stopped.all().contains(&what), "{}", stopped.all());
+        let [flag, ..] = flags else { continue };
+        let name = flag.split('=').next().unwrap();
+        assert!(stopped.all().contains(name), "{}", stopped.all());
+        let replaced = run(&p, flags, &[]);
+        assert_eq!(replaced.code, Some(0), "{setting}: {}", replaced.all());
+        assert_eq!(passed(&replaced), ["x"], "{setting}");
+    }
+}
+
+#[test]
+fn without_vitest_another_setting_is_named_at_the_end() {
+    let config = "const token = () => 'secret'.slice(1)
+export default { test: { testTimeout: 5 * 1000, env: { TOKEN: token() }, globals: true } }\n";
+    let test = "it(String(process.env.TOKEN), () => {})\n";
+    let p = bare("note", config, &[("a.test.ts", test)]);
+    let run = run(&p, &[], &[]);
+    assert_eq!(run.code, Some(0), "{}", run.all());
+    assert_eq!(passed(&run), ["undefined"], "{}", run.all());
+    let note = "warning: cannot read test.testTimeout, test.env from the config, so the tests can run without: vitest.config.ts:2:";
+    assert_eq!(run.all().matches(note).count(), 1, "{}", run.all());
+}
+
+/// Options that `TURBO_VITE_HOST=1` refuses, in a config that Vitest is asked for.
+#[test]
+fn what_the_vite_mode_refuses_does_not_stop_the_run() {
+    let inline = |own: &str| {
+        format!(
+            "export default {{ test: {{ projects: [
+  {{ test: {{ name: 'one', include: ['a.test.ts'], {own} }} }},
+  {{ test: {{ name: 'two', include: ['b.test.ts'] }} }}] }} }}\n"
+        )
+    };
+    let cases = [
+        ("alias", "export default { resolve: { alias: [{ find: /^lib-(.*)$/, replacement: 'x/$1' }] }, test: { testTimeout: 5 * 1000 } }\n".to_string()),
+        ("projects", inline("environment: 'node'")),
+        ("timeouts", inline("testTimeout: 1000")),
+    ];
+    for (name, config) in cases {
+        let tree = [("a.test.ts", PASSES), ("b.test.ts", PASSES)];
+        let p = project(&format!("refused-{name}"), &config, &tree);
+        let run = run(&p, &[], &[]);
+        assert_eq!(
+            files(&p, &run),
+            ["a.test.ts", "b.test.ts"],
+            "{name}: {}",
+            run.all()
+        );
+        assert_eq!(run.code, Some(0), "{name}: {}", run.all());
+    }
+}
+
+/// The config of an app beside that of Jest: Vitest, which is not there, is asked only when the config
+/// has something about tests.
+#[test]
+fn a_project_of_jest_goes_on() {
+    let test = "test('x', () => { expect(typeof jest.fn).toBe('function') })\n";
+    let p = Project::new("ask-jest");
+    p.file("package.json", "{}\n");
+    p.file("jest.config.js", "module.exports = { clearMocks: true }\n");
+    p.file("a.test.js", test);
+    for (config, is_asked) in [
+        ("export default () => ({ plugins: [] })\n", false),
+        (
+            "export default () => ({ plugins: [], test: { globals: true } })\n",
+            true,
+        ),
+    ] {
+        p.file("vite.config.ts", config);
+        let run = run(&p, &[], &[NO_NODE]);
+        assert_eq!(files(&p, &run), ["a.test.js"], "{}", run.all());
+        assert_eq!(run.code, Some(0), "{}", run.all());
+        let is_told = run.all().contains("cannot start the Vite host");
+        assert_eq!(is_told, is_asked, "{}", run.all());
+    }
+    let p = project(
+        "beside-jest",
+        "",
+        &[("a.test.js", test), ("b.test.js", test)],
+    );
+    std::fs::remove_file(p.dir.join("vitest.config.ts")).unwrap();
+    p.file("jest.config.js", "module.exports = {}\n");
+    let config = "export default () => ({ test: { include: ['b.*'] } })\n";
+    p.file("vite.config.ts", config);
+    let run = run(&p, &[], &[]);
+    assert_eq!(files(&p, &run), ["b.test.js"], "{}", run.all());
+}

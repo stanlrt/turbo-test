@@ -2590,7 +2590,9 @@ fn resolved_runtime_config_literal(project: &crate::resolved_config::Project) ->
     // Vitest runs on Node's timers: a zero delay is clamped like any other unless the run asks
     // for zero-delay scheduling explicitly.
     let env = std::env::var("TURBO_ZERO_DELAY_TIMERS").ok();
-    let on = zero_delay_timers_from(env.as_deref(), "").unwrap_or(false);
+    let in_config = || raw["zeroDelayTimers"].as_bool();
+    let on = zero_delay_timers_from(env.as_deref(), "").or_else(in_config);
+    let on = on.unwrap_or(crate::resolved_config::is_plain_run());
     parts.push(format!("zeroDelayTimers: {on}"));
     format!("{{ {} }}", parts.join(", "))
 }
@@ -4647,7 +4649,11 @@ fn page_url(entry: &Path) -> Result<String, String> {
     if let Some(resolved) = crate::resolved_config::active() {
         let environment = resolved.file_env_of(entry).unwrap_or_default();
         let config = resolved.environment_url(entry, &environment);
-        return choose(&source, config, VITEST_DEFAULT);
+        let default = match resolved.is_automatic {
+            true => STATIC_DEFAULT,
+            false => VITEST_DEFAULT,
+        };
+        return choose(&source, config, default);
     }
     let environment = effective_file_environment(entry, &source).unwrap_or_default();
     choose(
@@ -9104,7 +9110,7 @@ fn with_binder(abs: &Path, src: String, mr: bool) -> String {
 fn stub_failed_deps() -> bool {
     ENTRY_LENIENT.with(|c| c.get())
         && std::env::var("TURBO_NO_STUB_FAIL").is_err()
-        && crate::resolved_config::active().is_none()
+        && crate::resolved_config::is_plain_run()
 }
 
 /// Scope resolver configuration to the calling JS context. Never export these
@@ -16769,8 +16775,8 @@ fn run_test_file_isolated(entry_abs: &Path, plan: &EntryPlan) -> Result<TestRepo
 /// A resolved run's jsdom / happy-dom file sees those environments' layout-free answers
 /// (`runtime_env_profiles.js`); `turbo-dom` and runs without a resolved config keep Chrome's.
 fn apply_env_profile(scope: &mut v8::PinScope, entry_abs: &Path) {
-    let Some(environment) = crate::resolved_config::active().and_then(|r| r.file_env_of(entry_abs))
-    else {
+    let asked = crate::resolved_config::active().filter(|resolved| !resolved.is_automatic);
+    let Some(environment) = asked.and_then(|resolved| resolved.file_env_of(entry_abs)) else {
         return;
     };
     run_js(

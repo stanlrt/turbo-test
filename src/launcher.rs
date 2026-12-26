@@ -18,6 +18,9 @@
 //! then parses unchanged. It may `std::process::exit` directly for the terminal cases
 //! (`--passWithNoTests`, no files found, `--changed` with nothing changed), exactly as cli.js did.
 
+#[path = "ask_vitest.rs"]
+mod ask_vitest;
+
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -2481,7 +2484,7 @@ pub struct Plan {
 pub fn prepare(raw: Vec<String>) -> Vec<String> {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let t_host = crate::perf_profile::start();
-    run_vite_host(&raw, &cwd);
+    ask_vitest::read_config(&raw, &cwd);
     crate::perf_profile::stop(t_host, &crate::perf_profile::HOST_START, 0);
     let t_plan = crate::perf_profile::start();
     let plan = plan(raw, &cwd);
@@ -2543,66 +2546,6 @@ pub(crate) fn names_jobs(raw: &[String]) -> bool {
 /// start, would see it.
 pub(crate) static MODE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
-/// `TURBO_VITE_HOST=1`: resolve the configuration through the project's Vite/Vitest host and
-/// run from it alone (`TURBO_RESOLVED_CONFIG`). An already named resolved config is used as is.
-fn run_vite_host(raw: &[String], cwd: &Path) {
-    let host =
-        std::env::var("TURBO_VITE_HOST").as_deref() == Ok("1") || crate::vite_modules::enabled();
-    let args = canonical_argv(raw);
-    let mode = named_value(&args, &["--mode"]);
-    if !host || std::env::var_os("TURBO_RESOLVED_CONFIG").is_some() {
-        if let Some(mode) = mode {
-            MODE.get_or_init(|| mode);
-        }
-        return;
-    }
-    let path = |names: &[&str]| {
-        let path = named_value(&args, names);
-        path.map(|path| absolute_in(cwd, Path::new(&path)))
-    };
-    let (config, dir) = (path(&["--config", "-c"]), path(&["--dir"]));
-    let root = path(&["--root", "-r"]);
-    let given = crate::vite_host::Given {
-        config: config.as_deref(),
-        mode: mode.as_deref(),
-        dir: dir.as_deref(),
-        root: root.as_deref(),
-    };
-    let base = std::env::var_os("TURBO_CACHE_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
-    let out = base.join(format!("vite-host-{}", std::process::id()));
-    if args.iter().any(|arg| arg == "--clearCache") {
-        let cleared = crate::vite_host::clear_cache(cwd, given, &out);
-        if let Err(error) = &cleared {
-            eprintln!("turbo-test: {error}");
-        }
-        std::process::exit(i32::from(cleared.is_err()));
-    }
-    let resolved = if crate::vite_modules::enabled() {
-        crate::vite_host::serve(cwd, given, &out, 1)
-    } else {
-        crate::vite_host::resolve(cwd, given, &out)
-    };
-    match resolved {
-        Ok(path) => {
-            // The host's process.env changes (Vitest's own variables, a config's TZ) are what
-            // Vitest's workers inherit: the runner starts from the same environment.
-            if let Some(changes) = crate::vite_host::process_env(&path) {
-                for (key, value) in changes {
-                    match value {
-                        Some(value) => std::env::set_var(key, value),
-                        None => std::env::remove_var(key),
-                    }
-                }
-            }
-            std::env::set_var("TURBO_RESOLVED_CONFIG", path);
-        }
-        Err(error) => {
-            eprintln!("turbo-test: {error}");
-            std::process::exit(1);
-        }
-    }
-}
-
 /// A `retry` that would do something else than in Vitest.
 fn check_resolved_retry(
     resolved: &crate::resolved_config::Resolved,
@@ -2659,7 +2602,8 @@ fn resolved_config_env(
     let mut aliases = std::collections::BTreeSet::new();
     let mut inline = std::collections::BTreeSet::new();
     for project in &resolved.projects {
-        if let Some(find) = regex_alias(&project.raw) {
+        // (this runner leaves them out; only who asked for Vite's config is told)
+        if let Some(find) = regex_alias(&project.raw).filter(|_| !resolved.is_automatic) {
             return Err(format!("unsupported regular-expression alias {find}"));
         }
         aliases.extend(crate::resolved_config::alias_records(&project.raw));
@@ -2840,6 +2784,7 @@ fn plan_files(
     let mut test_files = chosen(discovered.files);
     let types = unchecked_types(&chosen(discovered.type_tests));
     let notes = discovered.note.into_iter().chain(types);
+    let notes = notes.chain(ask_vitest::unread_note());
     notes.for_each(|note| push_note(&mut env, note));
     if test_files.is_empty() {
         // vitest: exit 1 (0 with --passWithNoTests), the filters, include and exclude
@@ -2927,14 +2872,50 @@ fn apply_resolved(
     let tags = crate::tags_config::read_resolved(resolved.projects.iter().map(|p| &p.raw))?;
     push_tags(tags, forward, env)?;
     let files = resolved.files();
-    check_resolved_environments(resolved, &files)?;
-    check_resolved_retry(resolved, forward)?;
+    check_resolved(resolved, &files, forward, env)?;
+    push_runner_options(resolved, forward, env);
     let type_tests = resolved.type_tests();
     Ok(Found {
         files,
         type_tests,
         note: None,
     })
+}
+
+/// What this runner cannot do stops a run that asked for Vite's config. Another one goes on, as it
+/// does with a config that it parses, and says at its end what differs.
+fn check_resolved(
+    resolved: &crate::resolved_config::Resolved,
+    files: &[PathBuf],
+    forward: &[String],
+    env: &mut Vec<(&'static str, String)>,
+) -> Result<(), String> {
+    let retry = check_resolved_retry(resolved, forward);
+    if !resolved.is_automatic {
+        check_resolved_environments(resolved, files)?;
+        return retry;
+    }
+    let shared = resolved.shared.first().map(|file| {
+        let file = file.display();
+        format!("{file} is a file of several projects, and it runs only in the first one")
+    });
+    let notes = [shared, retry.err()].into_iter().flatten();
+    notes.for_each(|note| push_note(env, format!("turbo-test: warning: {note}")));
+    Ok(())
+}
+
+/// The options of this runner that a config can have, and `includeTaskLocation`.
+fn push_runner_options(
+    resolved: &crate::resolved_config::Resolved,
+    forward: &mut Vec<String>,
+    env: &mut Vec<(&'static str, String)>,
+) {
+    let mut projects = resolved.projects.iter().map(|project| &project.raw);
+    if projects.clone().any(|it| it["includeTaskLocation"] == true) {
+        env.push(("TURBO_TASK_LOCATION", "1".to_string()));
+    }
+    let version = projects.find_map(|project| project["nodeFeatures"].as_u64());
+    push_node_features(version.map(|it| it.to_string()), forward);
 }
 
 /// What a run says at its end about the files whose types are not checked.
@@ -3153,7 +3134,7 @@ fn launcher_flag(key: &str, opts: &mut Opts, take_val: &mut dyn FnMut() -> Optio
         // Boolean / no-effect vitest flags — dropped (NO value consumed, so a following test
         // file isn't eaten).
         "--run"
-        | "--clearCache" // (`run_vite_host` has seen it)
+        | "--clearCache" // (`ask_vitest` has seen it)
         | "--watch"
         | "-w"
         | "--no-watch"
@@ -4140,19 +4121,18 @@ fn forward_config_numbers(cwd: &Path, forced: Option<&Path>, forward: &mut Vec<S
 /// environment or from `std::env::set_var` that `cli::parse_args` performs when `--node-features`
 /// is on the command line.
 fn forward_node_features(cwd: &Path, forced: Option<&Path>, forward: &mut Vec<String>) {
-    if has_flag(forward, "--node-features") {
-        return;
-    }
-    if std::env::var("TURBO_NODE_FEATURES").is_ok() {
-        return;
-    }
-    let Some(v) = find_config(cwd, forced).and_then(|c| scan_number(&c.settings(), "nodeFeatures"))
-    else {
-        return;
-    };
-    if matches!(v.as_str(), "22" | "24" | "26") {
+    let config = find_config(cwd, forced);
+    let version = config.and_then(|config| scan_number(&config.settings(), "nodeFeatures"));
+    push_node_features(version, forward);
+}
+
+fn push_node_features(version: Option<String>, forward: &mut Vec<String>) {
+    let is_given =
+        has_flag(forward, "--node-features") || std::env::var("TURBO_NODE_FEATURES").is_ok();
+    let is_known = |it: &String| matches!(it.as_str(), "22" | "24" | "26");
+    if let Some(version) = version.filter(is_known).filter(|_| !is_given) {
         forward.push("--node-features".to_string());
-        forward.push(v);
+        forward.push(version);
     }
 }
 

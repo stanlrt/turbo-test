@@ -111,16 +111,14 @@ fn allow_only_is_an_option_of_each_project() {
 }
 
 #[test]
-fn an_allow_only_that_cannot_be_read_stops_the_run() {
-    let config = "const strict = () => !!process.env.STRICT\n\
-        export default { test: { allowOnly: strict() } }\n";
-    let p = project("only-unread", config, &[("a.test.ts", ONLY)]);
-    let stopped = run(&p, "TURBO_PLAIN", &[], &[]);
-    let message = "cannot read test.allowOnly from the config: vitest.config.ts:2:37 is code that this runner does not follow (it parses the config and does not run it). Pass --allowOnly or --no-allowOnly on the command line instead";
-    assert_eq!(stopped.code, Some(1), "{}", stopped.all());
-    assert!(stopped.all().contains(message), "{}", stopped.all());
-    assert_eq!(outcome(&p, "TURBO_PLAIN", &["--allowOnly"], &[]).0, 0);
-    assert_eq!(outcome(&p, "TURBO_VITE_MODULES", &[], &[]).0, 1);
+fn an_allow_only_that_is_no_literal_has_its_value() {
+    let config = "const strict = () => !process.env.UNSET_STRICT\n\
+        export default { test: { allowOnly: !strict() } }\n";
+    let p = project("only-call", config, &[("a.test.ts", ONLY)]);
+    for mode in MODES {
+        assert_eq!(outcome(&p, mode, &[], &[]).0, 1, "{mode}");
+        assert_eq!(outcome(&p, mode, &["--allowOnly"], &[]).0, 0, "{mode}");
+    }
 }
 
 /// Both tests pass only if they run at the same time.
@@ -594,7 +592,7 @@ it('b', async () => { await expect('text').toMatchFileSnapshot('b.txt') })
         ("b.txt", "text"),
         ("kept/a.snap", kept),
     ];
-    for mode in VITE_MODES {
+    for mode in MODES {
         let p = project("snapshot-path", config, &files);
         let all = outcome(&p, mode, &[], &[]);
         assert_eq!(
@@ -607,11 +605,6 @@ it('b', async () => { await expect('text').toMatchFileSnapshot('b.txt') })
         assert_eq!(updated, kept.replace('2', "1"), "{mode}");
         assert!(!p.dir.join("__snapshots__").exists(), "{mode}");
     }
-    let p = project("snapshot-path-plain", config, &files);
-    let stopped = run(&p, "TURBO_PLAIN", &[], &[]);
-    let message = "cannot read test.resolveSnapshotPath from the config: vitest.config.ts:2:24 is code that this runner does not follow (it parses the config and does not run it). Set TURBO_VITE_MODULES=1: Vite then runs the config";
-    assert_eq!(stopped.code, Some(1), "{}", stopped.all());
-    assert!(stopped.all().contains(message), "{}", stopped.all());
 }
 
 const VARIABLES: &str = "import { expect, it } from 'vitest'
@@ -633,14 +626,14 @@ fn env_of_the_config_is_in_process_env() {
 }
 
 #[test]
-fn a_variable_that_cannot_be_read_is_named_at_the_end() {
-    let config = "const token = () => 'secret'.slice(1)
-export default { test: { env: { ...process.env, NAME: 'x', COUNT: process.env.UNSET_COUNT ?? 2, TOKEN: [token()] } } }\n";
-    let p = project("env-unread", config, &[("a.test.ts", VARIABLES)]);
-    let run = run(&p, "TURBO_PLAIN", &[], &[]);
-    assert_eq!(run.code, Some(0), "{}", run.all());
-    let note = "cannot read from the config, so the tests run without it: test.env.TOKEN. Set TURBO_VITE_MODULES=1";
-    assert!(run.all().contains(note), "{}", run.all());
+fn a_variable_that_is_no_literal_has_its_value() {
+    let config = "const token = () => 'x'.repeat(1)
+export default { test: { env: { ...process.env, NAME: token(), COUNT: process.env.UNSET_COUNT ?? 2 } } }\n";
+    let p = project("env-call", config, &[("a.test.ts", VARIABLES)]);
+    for mode in MODES {
+        let all = outcome(&p, mode, &[], &[]);
+        assert_eq!(all, (0, vec!["a.test.ts: a=passed".into()]), "{mode}");
+    }
 }
 
 /// `dir` and `env` are options of `build` and `server`, and `test` has a part that is not followed.
@@ -1035,29 +1028,6 @@ export default { test: { coverage: limits({ include: ['src/**/*.ts'], exclude: [
     for mode in MODES {
         assert_eq!(selected(&p, mode), expected, "{mode}");
     }
-}
-
-#[test]
-fn an_include_that_may_hide_tests_stops_the_run_or_is_named() {
-    let config = "const globs = () => ['*.test.ts'].concat()\nexport default { test: { include: globs() } }\n";
-    let p = project("unread-include", config, &[("a.test.ts", PASSES)]);
-    let stopped = run(&p, "TURBO_PLAIN", &[], &[]);
-    assert_eq!(stopped.code, Some(1), "{}", stopped.all());
-    let message =
-        "cannot read test.include from the config, so tests could be missed: vitest.config.ts:2:35";
-    assert!(stopped.all().contains(message), "{}", stopped.all());
-    assert_eq!(selected(&p, "TURBO_VITE_MODULES"), ["a.test.ts"]);
-    let config = "import { mergeConfig } from 'vitest/config'\nimport shared from './shared'\nexport default mergeConfig(shared, { test: {} })\n";
-    let shared = "export default { test: { include: ['*.check.ts'] } }\n";
-    let files = [
-        ("a.test.ts", PASSES),
-        ("b.check.ts", PASSES),
-        ("shared.ts", shared),
-    ];
-    let p = project("shared-include", config, &files);
-    let run = run(&p, "TURBO_PLAIN", &[], &[]);
-    let note = "the config takes options from `./shared`, which this runner does not read";
-    assert!(run.all().contains(note), "{}", run.all());
 }
 
 /// `root` is the folder of the tests and of what the config names; `--root` wins, and the config file is there.

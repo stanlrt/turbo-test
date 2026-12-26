@@ -39,6 +39,11 @@ pub struct Resolved {
     pub global_setup: bool,
     /// `test.coverage` of the root config.
     pub coverage: Value,
+    /// The files of several projects; they run in the first one.
+    pub shared: Vec<PathBuf>,
+    /// The config was resolved because its text did not tell everything, not because the user asked
+    /// for Vite: the run differs from one that parses the config in nothing but the settings.
+    pub is_automatic: bool,
     /// The seed that the run prints: something runs in a random order.
     pub seed: Option<f64>,
     by_file: HashMap<PathBuf, usize>,
@@ -121,6 +126,29 @@ fn project(value: &Value) -> Result<Project, String> {
 }
 
 pub fn parse(text: &str) -> Result<Resolved, String> {
+    let resolved = read(text)?;
+    match resolved.shared.first() {
+        Some(file) => Err(format!("{} belongs to two projects", file.display())),
+        None => Ok(resolved),
+    }
+}
+
+/// The project of each file, and the files that have several.
+fn files_of(projects: &[Project]) -> (HashMap<PathBuf, usize>, Vec<PathBuf>) {
+    let mut by_file = HashMap::new();
+    let mut shared = Vec::new();
+    for (index, p) in projects.iter().enumerate() {
+        for file in &p.files {
+            if *by_file.entry(canonical(file)).or_insert(index) != index {
+                shared.push(file.clone());
+            }
+            by_file.entry(file.clone()).or_insert(index);
+        }
+    }
+    (by_file, shared)
+}
+
+fn read(text: &str) -> Result<Resolved, String> {
     let json: Value =
         serde_json::from_str(text).map_err(|e| format!("invalid resolved config: {e}"))?;
     if json.get("schema").and_then(Value::as_str) != Some(SCHEMA) {
@@ -132,21 +160,15 @@ pub fn parse(text: &str) -> Result<Resolved, String> {
         .iter()
         .map(project)
         .collect::<Result<Vec<_>, _>>()?;
-    let mut by_file = HashMap::new();
-    for (index, p) in projects.iter().enumerate() {
-        for file in &p.files {
-            if by_file.insert(canonical(file), index).is_some() {
-                return Err(format!("{} belongs to two projects", file.display()));
-            }
-            by_file.entry(file.clone()).or_insert(index);
-        }
-    }
+    let (by_file, shared) = files_of(&projects);
     Ok(Resolved {
         root: PathBuf::from(json["root"].as_str().ok_or("resolved config has no root")?),
         projects,
         global_setup: json["globalSetup"] == true,
         coverage: json["coverage"].clone(),
         seed: json["seed"].as_f64(),
+        shared,
+        is_automatic: false,
         by_file,
         env_cache: RwLock::new(HashMap::new()),
     })
@@ -157,6 +179,24 @@ fn load() -> Option<Resolved> {
     let text = std::fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("turbo-test: cannot read TURBO_RESOLVED_CONFIG {path:?}: {e}"));
     Some(parse(&text).unwrap_or_else(|e| panic!("turbo-test: {e}")))
+}
+
+/// Use the resolved config in the file `path`, which Vitest was asked for automatically. The
+/// environment does not name it: a program that a test starts may run other tests.
+pub fn adopt(path: &Path) -> Result<(), String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+    let resolved = read(&text)?;
+    let _ = RESOLVED.set(Some(Resolved {
+        is_automatic: true,
+        ..resolved
+    }));
+    Ok(())
+}
+
+/// Whether the run has a resolved config that it asked for by itself, or none.
+pub fn is_plain_run() -> bool {
+    active().is_none_or(|resolved| resolved.is_automatic)
 }
 
 /// The resolved configuration of this run, if the run has one.
@@ -217,6 +257,7 @@ impl Resolved {
             .flat_map(|p| p.files.iter().cloned())
             .collect();
         out.sort();
+        out.dedup();
         out
     }
 }

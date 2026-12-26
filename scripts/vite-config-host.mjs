@@ -17,12 +17,6 @@ const [folder, ...rest] = process.argv.slice(2);
 if (!folder) throw new Error("vite-config-host: missing <folder>");
 const cwd = resolve(folder);
 const require = createRequire(resolve(cwd, "package.json"));
-const rootAt = rest.indexOf("--root");
-// (the `--root` of a run may have a Vitest that the folder of the run has not)
-const find = (name) => require.resolve(name, { paths: [cwd, ...(rootAt < 0 ? [] : [rest[rootAt + 1]])] });
-const vitestFolder = dirname(find("vitest/node")).replaceAll("\\", "/");
-const vitestNode = await import(pathToFileURL(find("vitest/node")).href);
-
 const serve = rest.includes("--serve");
 const workerOnly = rest.includes("--worker");
 // Resolve the configuration, then stay until the requests end: Vitest's own process loads the config and
@@ -46,9 +40,21 @@ function tell(reply) {
     if (error.code !== "EPIPE") throw error; // (the runner is gone, and the requests end)
   }
 }
+// The runner decides what a failure means, and shows it.
+const tellFailure = (error) => {
+  tell({ failed: String(error?.message ?? error) });
+  process.exit(1);
+};
+if (rest.includes("--tell-failure")) process.once("uncaughtException", tellFailure);
+const rootAt = rest.indexOf("--root");
+// (the `--root` of a run may have a Vitest that the folder of the run has not)
+const find = (name) => require.resolve(name, { paths: [cwd, ...(rootAt < 0 ? [] : [rest[rootAt + 1]])] });
+const vitestFolder = dirname(find("vitest/node")).replaceAll("\\", "/");
+const vitestNode = await import(pathToFileURL(find("vitest/node")).href);
+
 // Remove the caches of transformed modules, Vitest's and turbo-test's, and run nothing.
 const clear = rest.includes("--clear");
-const args = rest.filter((arg) => !["--serve", "--worker", "--hold", "--clear"].includes(arg));
+const args = rest.filter((arg) => !["--serve", "--worker", "--hold", "--clear", "--tell-failure"].includes(arg));
 const takeOption = (name) => {
   const at = args.indexOf(name);
   return at < 0 ? undefined : args.splice(at, 2)[1];
@@ -58,6 +64,7 @@ const mode = takeOption("--mode");
 const dir = takeOption("--dir");
 // (without it the `root` of the config applies, else the folder of the run)
 const root = takeOption("--root");
+const environment = takeOption("--environment");
 const filters = args;
 
 const toPattern = (value) =>
@@ -182,6 +189,10 @@ function serialiseProject(project, specs) {
     strictTags: test.strictTags,
     bail: test.bail,
     passWithNoTests: test.passWithNoTests,
+    includeTaskLocation: test.includeTaskLocation,
+    // (options of turbo-test, which Vitest leaves as they are)
+    nodeFeatures: test.nodeFeatures,
+    zeroDelayTimers: test.zeroDelayTimers,
     dangerouslyIgnoreUnhandledErrors: test.dangerouslyIgnoreUnhandledErrors,
     deps: {
       inline: (test.server?.deps?.inline === true ? true : (test.server?.deps?.inline ?? []).map(toPattern)),
@@ -226,6 +237,7 @@ process.env.VITEST = "true";
 process.env.NODE_ENV ??= "test";
 const vitest = await vitestNode.createVitest("test", {
   ...(root && { root }),
+  ...(environment && { environment }),
   config: configFile,
   mode,
   ...(dir && { dir }),
@@ -241,6 +253,7 @@ const versions = () => {
   const manifest = find("vitest/package.json");
   return { vitest: require(manifest).version, vite: createRequire(manifest)("vite/package.json").version };
 };
+if (!vitest.globTestSpecifications) throw new Error(`Vitest 3 or a later one is needed to read the config, and this is ${versions().vitest}`);
 const unsupported = serve ? missingApi(vitest.projects, versions) : undefined;
 try {
   if (unsupported) {
@@ -266,6 +279,7 @@ try {
     const config = { schema: "jos-vitest-config/2", vitest: vitestNode.version ?? null, vite: vitestNode.viteVersion, root: vitest.config.root, processEnv, globalSetup: hasGlobalSetup(vitest), seed: shownSeed(), coverage: serialiseCoverage(vitest.config.coverage), projects };
     if (!serve && !hold) process.stdout.write(JSON.stringify(config, null, 1));
     else tell(config);
+    process.off("uncaughtException", tellFailure);
     if (serve) await serveTransforms(vitest);
     if (hold) await answer(globalHandlers(vitest, requests));
   }

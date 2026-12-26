@@ -157,45 +157,39 @@ semi-space size is 128 MiB.
 
 ## Config
 
-turbo-test reads your project's `vitest.config.ts` for `setupFiles`, `environment`, `isolate`, and
-`test.include` / `test.exclude`. No separate config needed for most suites.
+turbo-test uses your project's `vitest.config.ts` or `vite.config.ts`. No separate config is needed.
+
+A config whose `test` is a literal is parsed, not run, which takes almost no time. Literal means: strings, numbers,
+booleans, regular expressions, lists and objects of them, a `const` with such a value that the file uses only once,
+`defineConfig` around the object, the spreads `...configDefaults.include` and `...configDefaults.exclude`, and
+`resolve(__dirname, 'folder')` or `join(__dirname, 'folder')`.
+
+For every other config (a function, a condition, `mergeConfig`, a call, another module, `projects`, `root`) turbo-test
+asks the project's own Vitest once at the start, which costs about a quarter of a second. The run then has the files and the
+options that Vitest resolved, `process.env` as the config left it, and each of `test.projects` has its own options.
+The modules are still loaded by turbo-test. A setting that a flag replaces needs no answer.
+
+When Vitest cannot be asked (it is not installed, or older than version 3, there is no Node, or the config throws), the run stops if the setting that is
+no literal could hide tests or failures: `include`, `exclude`, `includeSource`, `dir`, `root`, `projects`, `allowOnly`,
+`testNamePattern`, `tags`, `tagsFilter`, `strictTags`, the coverage thresholds, or a `test` that is unknown as a whole. The
+message has the error of Vitest and the flag that replaces the setting, where there is one. For another setting the
+tests run without it, and the run names it at its end.
+
+What a plugin changes in `test` with its `config()` hook is not seen in a literal config. Set `TURBO_VITE_HOST=1`, and Vitest
+is always asked, or `TURBO_VITE_MODULES=1`, and Vite also loads the modules.
 
 `include` and `exclude` take the patterns of Vitest: `*`, `**`, `?`, `{a,b}`, `[a-c]`, `(a|b)`, `?(a)`, `*(a)`,
-`+(a)`, `@(a|b)` and `!(a)`; a pattern `!a` in `include` excludes `a`. A pattern that is not supported (`!(a/b)`,
-`{1..10}`, `[[:alpha:]]`, or an `include` that leads out of the folder of the config) stops the run.
+`+(a)`, `@(a|b)` and `!(a)`; a pattern `!a` in `include` excludes `a`. In a literal config, a pattern that is not
+supported (`!(a/b)`, `{1..10}`, `[[:alpha:]]`, or an `include` that leads out of the folder of the config) stops the run.
 
-They are those of the exported `test`, wherever the file has them (see below what is followed), `mergeConfig` and
-`configDefaults` included; so are the other options, as long as every part of the config is followed. An `include`
-that cannot be read stops the run, because tests could be missed; with an `exclude` that cannot be read, its known
-patterns and the default ones apply. When the config takes options from another module that may have an `include`,
-the run names it at its end.
-
-`test.tags` (an array of object literals with a `name` and Vitest's test options: `timeout`, `retry`,
+`test.tags` (an array of objects with a `name` and Vitest's test options: `timeout`, `retry`,
 `repeats`, `concurrent`, `skip`, `only`, `todo`, `fails`, `meta`, `description`, `priority`),
 `test.tagsFilter` (an array of strings, as in Vitest) and `test.strictTags: false` are read from the
 config too; see [test tags](CLI.md#test-tags). The options of a tag apply to the tests that carry it,
 below the test's own options; the lowest `priority` number wins when tags disagree.
 
-The config is parsed, not run, and the tag settings are read only where it is certain what applies. The
-default export (or `module.exports =`) is followed through object literals and their spreads, names with
-one definition, `defineConfig`, `defineProject`, `mergeConfig`, and functions whose only `return` is their
-last statement. The tag definitions must be literals. Everything else is unknown: a condition that needs more
-than `process.env` and literals, several `return`s, a call of another function, another module, a value that comes before the spread of an unknown one, a `var`
-that may not be set yet, and a name that the file does anything else with than read it into the config
-(it could change it there).
-
-- Unknown `tags`: a test with a tag that is not among the known ones is an error, also with
-  `strictTags: false`. Tests without tags run.
-- Unknown `strictTags`: the same error. Pass `--strictTags` or `--no-strictTags` to replace the setting.
-- Unknown `tagsFilter`: the run stops, if the unknown part of `test` has the setting.
-  Pass `--tagsFilter` to replace it.
-
-A `tagsFilter` that this file does not name is not seen, and gives no error: one that is only in another
-module, also when a plugin of another module sets it. Nor is one that the `config()` hook of a plugin sets.
-`TURBO_VITE_HOST=1` and `TURBO_VITE_MODULES=1` run the config with Vite, so they know every value.
-
 Tag settings hold for the whole run, not for one of `test.projects` as in Vitest. The projects share their
-tags; a tag that they define differently counts as unknown, and so does a `tagsFilter` or `strictTags` of
+tags; a test with a tag that they define differently is an error, and so is a `tagsFilter` or `strictTags` of
 one project.
 
 These options of `test` decide which tests run and how. Where a flag has the same name, the command line wins:
@@ -203,30 +197,7 @@ These options of `test` decide which tests run and how. Where a flag has the sam
 `--sequence.concurrent`. There is no flag for the others: `--repeats`, `--sequence.seed`, `--sequence.shuffle`,
 `--sequence.hooks`, `--sequence.setupFiles` and `--typecheck` are refused.
 
-Besides literals, a value may use `process.env.NAME`, `===`, `!==`, `!`, `??`, `||`, `&&`, `a ? b : c`, templates,
-spreads of known lists and objects, and names with one definition. The parsed config is not run, so a call is not known.
-
-| Option | Read from the parsed config | A value that cannot be read |
-| --- | --- | --- |
-| `allowOnly` | any known value | stops the run; pass `--allowOnly` or `--no-allowOnly` |
-| `testNamePattern` | a regular expression literal or a string | stops the run; pass `--testNamePattern` |
-| `repeats` | a number, or a string with one | stops the run |
-| `sequence.hooks` | `'stack'`, `'list'` or `'parallel'` | stops the run |
-| `sequence.shuffle` | `true`, `false` or `{ tests, files }` | stops the run |
-| `sequence.seed` | a number | another seed is taken, as without the option |
-| `resolveSnapshotPath` | never: it is a function | stops the run |
-| `env` | an object | the variable is not set, and the run names it at its end |
-| `dir`, `includeSource` | a string, also from `resolve`, `join`, `dirname`, `__dirname`, `import.meta` and `fileURLToPath`; a list of strings | stops the run |
-| `retry` | a number, or `{ count }` | is left out |
-| `globals` | `false` hides the globals, unless `--globals` is passed | is left out: the globals are there, as without the option |
-
-As with the tags, an option that the unknown part of `test` does not have in this file is not seen, and gives no
-error: one that is only in another module, or that a plugin sets. An option of the same name in another part of
-the config (`build.rollupOptions.output.dir`) does not count. Neither is one of a project in `test.projects`.
-
 A `testNamePattern` that is not a regular expression stops the run, in the config and on the command line.
-
-Where no flag replaces a value that cannot be read, set `TURBO_VITE_MODULES=1`: Vite then runs the config.
 
 A run with `sequence.shuffle` prints its seed. The seed also holds for a `describe` with `shuffle` of its own. The order of the tests is that of Vitest for the same seed. The
 order of the files is not changed (`shuffle: { files: true }`): they run on several threads.
@@ -242,9 +213,8 @@ an object as `perFile`) stops the run, and so does `provider: 'custom'`. The run
 does not write. With `TURBO_VITE_MODULES=1` nothing measures coverage: thresholds stop the run, also with `--coverage`, and
 without them the run says so at its end. A `coverage` block without `enabled: true` turns nothing on.
 
-A `retry` with a `delay` or a `condition` stops the run: this runner has neither. With
-`TURBO_VITE_HOST=1` and `TURBO_VITE_MODULES=1` every value is known, and each of `test.projects` has its own.
-A project with a config file of its own keeps the globals.
+This runner has no `delay` and no `condition` of a `retry`. With `TURBO_VITE_HOST=1` or `TURBO_VITE_MODULES=1` they stop
+the run; otherwise the tests are retried without them.
 
 An explicit `--config path` selects the supported static settings from that Jest/Vitest
 config for the entire run, including environments, setup files, aliases, runtime flags

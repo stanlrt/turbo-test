@@ -89,29 +89,29 @@ All notable changes to `@miaskiewicz/turbo-test`. Format based on
   encoding in `node:crypto`. A text that only begins like a PEM is refused at once, however long it is.
 - `root` of the config and `--root` are the folder of the run, and each of `test.projects` has its own aliases, where
   Vite resolves the config.
+- A config whose `test` is not a literal (a function, a condition, `mergeConfig`, a call, another module, `projects`,
+  `root`) is read by the project's own Vitest, once at the start, so the run has the files and options that Vitest has.
+  Before, turbo-test read parts of it from the text, and tests could be missed. A literal config is still only parsed.
+  Without Vitest the run stops when the setting could hide tests or failures, and names every other one at its end.
 - `root` of the config and `--root` are the folder of the run, and each of `test.projects` has its own aliases,
-  `testTimeout`, `hookTimeout` and `maxConcurrency`, where Vite resolves the config.
+  `testTimeout`, `hookTimeout` and `maxConcurrency`, where Vitest resolves the config.
 - `test.globals: false` in a Vitest config hides `describe`, `it`, `expect`, `vi` and the other globals, as in
   Vitest. A test file that uses them without an import fails then: import them from `vitest`, remove the
   option or pass `--globals`. Without the option the globals are still there.
 - Options of the config that were ignored: `allowOnly`, `testNamePattern` and `retry` in every mode, and, where
   Vite resolves the config, `sequence.concurrent` and `snapshotSerializers`. Each of `test.projects` has its
-  own there. An `allowOnly` or `testNamePattern` that cannot be read from a config that is only parsed stops the run.
+  own there.
 - A name pattern that is not a regular expression stops the run. Before, every test ran.
 - More options of the config that were ignored: `repeats`, `sequence.hooks`, `sequence.shuffle` with its seed, which
   the run prints, `resolveSnapshotPath`, `includeSource`, and, in a config that is only parsed, `env` and `dir`.
-  One that cannot be read from a parsed config stops the run.
 - `include`, `exclude` and the other options of a config that is only parsed are those of the exported `test`. Before,
   the first `include` in the text was taken, also that of a helper (`coverage: limits({ include })`), so tests were
-  missed. An `include` that cannot be read stops the run.
+  missed.
 - `include` and `exclude` match like in Vitest: `?(c|m)`, `!(a)`, `@(a|b)`, `[a-c]`, `./a` and `!a` matched nothing
   before, so tests were missed. A pattern that this runner cannot match stops the run.
 - `coverage.enabled: true` in a config turns coverage on and checks its thresholds. A threshold that this runner cannot
   check stops the run, and `--no-coverage` turns coverage off.
   With `TURBO_VITE_MODULES=1` thresholds stop the run, since nothing measures coverage there.
-- A parsed config that has `dir`, `env` or `repeats` only in another part (`build.lib.dir`) no longer stops the run.
-  Conditions and values with `process.env` and literals are read, and `dir` from `resolve(__dirname, …)`. A variable
-  of `env` that cannot be read is named at the end of the run instead of stopping it.
 - `--coverage` with `TURBO_VITE_HOST=1` checks the thresholds of the config, and with `TURBO_VITE_MODULES=1`, where
   nothing measures coverage, thresholds stop the run. `coverage.include` takes `src`, `src.ts` and `./src/**`.
 - `sequence.seed` without `sequence.shuffle` is the seed of a `describe` with `shuffle`, `repeats: '2'` counts as 2,
@@ -121,8 +121,7 @@ All notable changes to `@miaskiewicz/turbo-test`. Format based on
 - Test tags follow Vitest: a test has one mode (only, then skip, then todo) of the merged options of its describes,
   its tags and its own, which also reach `test.extend` tests, `it.fails` and `it.todo`. `meta` is inherited and in the
   JSON report. A file with an undefined `@module-tag` is not imported. Tags are read from `test` of the exported config
-  only, and only where it is certain what applies: definitions or a `strictTags` that cannot be read are an error of the
-  tests that have an unknown tag, and a `tagsFilter` that cannot be read stops the run until `--tagsFilter` replaces it.
+  only.
 - A server takes one new connection in a turn of the loop, as in Node. Many at once came before all else that was
   under way.
 - An async `fs` call that waits for somebody else, such as the opening of a named pipe or a read of a pipe, no longer

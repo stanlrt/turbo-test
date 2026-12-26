@@ -183,13 +183,8 @@ A tag definition takes Vitest's test options, which apply to the tests with the 
 `description` and `priority`. A test's own options win over its tags', and the tags' win over its
 describes'; of two tags the lower `priority` number wins. `skip: true` on a tag skips its tests.
 
-The config is parsed, not run, so not every definition can be read: a value such as `skip: !LIVE` cannot.
-A test with a tag that is not among the definitions that were read is then an error that says why and
-where (`Cannot read the tag "live" from the config: vitest.config.ts:3:26 …`), also with
-`--no-strictTags`. Tests without tags run. A `strictTags` of the config that cannot be read gives the same
-error; `--strictTags` or `--no-strictTags` on the command line replaces it. A `tagsFilter` that cannot be read
-stops the run; `--tagsFilter` replaces it.
-[Configuration](CONFIGURATION.md#config) says what is read, and which filters are not seen.
+A definition that is no literal, such as one with `skip: !LIVE`, is read by the project's own Vitest;
+[Configuration](CONFIGURATION.md#config) says when, and what happens without Vitest.
 
 Not supported: `--list-tags`, a `retry` object, and a `tagsFilter` or `strictTags` of a single project.
 
