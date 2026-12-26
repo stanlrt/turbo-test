@@ -59,6 +59,7 @@ Branch inclusion and closed issues do not imply publication or a passing release
 npx turbo-test --changed                 # staged, unstaged and untracked changes
 npx turbo-test --changed origin/main     # affected tests since the Git merge base
 npx turbo-test --since-last-run          # changed dependencies since each recorded run
+npx turbo-test --deps-json deps.json     # list what each test file that ran depends on
 npx turbo-test --reporter json --outputFile results.json
 npx turbo-test --shard 1/4 --jobs 4
 npx turbo-test --compat jest --environment node

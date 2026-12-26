@@ -2022,3 +2022,44 @@ fn dom_fallback_keeps_a_host_file_reader_without_touching_its_codec() {
         );
     });
 }
+
+#[test]
+fn every_native_has_a_meaning_for_the_dependency_list() {
+    init_v8();
+    let params = framework_snapshot().create_params();
+    let isolate = &mut v8::Isolate::new(params);
+    v8::scope!(let scope, isolate);
+    let context = v8::Context::new(scope, Default::default());
+    let scope = &mut v8::ContextScope::new(scope, context);
+    let global = context.global(scope);
+    let functions = "(() => { const all = Object.getOwnPropertyDescriptors(globalThis), found = {}; \
+        for (const name of Object.getOwnPropertyNames(all)) \
+          if (typeof all[name].value === 'function') found[name] = all[name].value; return found; })()";
+    run_js(scope, &format!("globalThis.__testBefore = {functions};"));
+    install_natives(scope, global);
+    install_backend_natives(scope, global);
+    let bound = eval(
+        scope,
+        &format!(
+            "Object.entries({functions}).filter(([name, value]) => globalThis.__testBefore[name] !== value \
+             && /\\[native code\\]/.test(Function.prototype.toString.call(value))).map(([name]) => name).join()"
+        ),
+    );
+    clear_registry();
+    let bound: Vec<&str> = bound.split(',').collect();
+    assert!(bound.contains(&"__fs_readFile"), "{bound:?}");
+    assert!(bound.contains(&"__ttTcp"), "{bound:?}");
+    assert!(bound.contains(&"__ttFastRead"), "{bound:?}");
+    // the ones bound only with a feature or a switch
+    let source = include_str!("runner.rs").split("bind_fn(").skip(1);
+    let named = source.filter_map(|call| call.split(';').next()?.split('"').nth(1));
+    let missing: Vec<&str> = bound
+        .into_iter()
+        .chain(named)
+        .filter(|name| !crate::deps_json::is_placed(name))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "place these in src/deps_json.rs, as harmless or with what they reach: {missing:?}"
+    );
+}

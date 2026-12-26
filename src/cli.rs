@@ -609,6 +609,10 @@ pub fn execute_file(engine: &Engine, file: &Path) -> FileOutcome {
     // only hide what vitest shows. Any other result may be a reuse artifact (a module left
     // half-linked by an earlier file, a stale DOM wrapper, the accumulated heap): one run on a
     // fresh isolate, whose result is authoritative.
+    if (engine.reuse_enabled)() {
+        // a module an earlier file loaded is not loaded again, so its reads are not seen
+        crate::deps_json::incomplete("shares modules with other test files");
+    }
     if (engine.reuse_enabled)() && !reuse_result_is_final(&r) {
         // fresh is the source of truth — adopt it (even if it also fails: that's real).
         return retry_best(|| (engine.run_fresh)(file));
@@ -634,6 +638,7 @@ fn retry_best(mut attempt: impl FnMut() -> FileOutcome) -> FileOutcome {
     let mut tries = 0;
     while looks_transient(&r) && tries < 2 {
         tries += 1;
+        crate::deps_json::incomplete("the file was run again");
         let r2 = attempt();
         if score(&r2) > score(&r) {
             r = r2;
@@ -2149,10 +2154,12 @@ pub fn run(mut opts: Options) -> i32 {
         eprintln!("turbo-test: {error}");
         return 2;
     }
-    run_prepared(opts)
+    let mut list = crate::deps_json::Report::requested();
+    let code = run_prepared(opts, list.as_mut());
+    code.max(list.map_or(0, |list| list.write()))
 }
 
-fn run_prepared(opts: Options) -> i32 {
+fn run_prepared(opts: Options, list: Option<&mut crate::deps_json::Report>) -> i32 {
     if let Some(code) = apply_cli_prelude(&opts) {
         return code;
     }
@@ -2196,31 +2203,20 @@ fn run_prepared(opts: Options) -> i32 {
         &files,
         std::env::var_os("TURBO_ROOT").map(PathBuf::from).as_deref(),
     );
-    let projects = match runner::vitest_projects() {
-        Ok(projects) => projects,
-        Err(error) => {
-            eprintln!("{error}");
-            return 1;
-        }
+    let run = run_projects(
+        &opts,
+        &files,
+        &names,
+        &order,
+        jobs,
+        start_ms,
+        &history_root,
+        list,
+    );
+    let (files, res, teardown_failed) = match run {
+        Ok(run) => run,
+        Err(code) => return code,
     };
-    let mut all_files = Vec::new();
-    let mut res = Vec::new();
-    let mut teardown_failed = false;
-    for project in &projects {
-        runner::activate_vitest_project(project);
-        let result = execute_project(&opts, &files, &names, &order, jobs, start_ms, &history_root);
-        let (mut results, failed) = match result {
-            Ok(result) => result,
-            Err(code) => return code,
-        };
-        results
-            .iter_mut()
-            .for_each(|result| result.idx += all_files.len());
-        all_files.extend(files.iter().cloned());
-        res.extend(results);
-        teardown_failed |= failed;
-    }
-    let files = all_files;
     let names = display_names(
         &files,
         std::env::var_os("TURBO_ROOT").map(PathBuf::from).as_deref(),
@@ -2241,6 +2237,46 @@ fn run_prepared(opts: Options) -> i32 {
     eprint!("{unhandled}");
     code.max(i32::from(teardown_failed))
         .max(unhandled_exit_code(&opts, &files, !unhandled.is_empty()))
+}
+
+/// Every file that ran, once per project, its results (`idx` counts through all projects) and
+/// whether a global teardown failed; or the exit code of a run that could not start.
+type ProjectRuns = Result<(Vec<PathBuf>, Vec<FileResult>, bool), i32>;
+
+/// Run `files` in each vitest project (one when the config names none).
+#[allow(clippy::too_many_arguments)]
+fn run_projects(
+    opts: &Options,
+    files: &[PathBuf],
+    names: &[PathBuf],
+    order: &[usize],
+    jobs: usize,
+    start_ms: f64,
+    history_root: &Path,
+    mut list: Option<&mut crate::deps_json::Report>,
+) -> ProjectRuns {
+    let projects = runner::vitest_projects().map_err(|error| {
+        eprintln!("{error}");
+        1
+    })?;
+    let mut all_files = Vec::new();
+    let mut res = Vec::new();
+    let mut teardown_failed = false;
+    for project in &projects {
+        runner::activate_vitest_project(project);
+        let (mut results, failed) =
+            execute_project(opts, files, names, order, jobs, start_ms, history_root)?;
+        if let Some(list) = list.as_deref_mut() {
+            list.add(files, &results);
+        }
+        results
+            .iter_mut()
+            .for_each(|result| result.idx += all_files.len());
+        all_files.extend(files.iter().cloned());
+        res.extend(results);
+        teardown_failed |= failed;
+    }
+    Ok((all_files, res, teardown_failed))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2291,7 +2327,19 @@ fn execute_project(
         vite_failed || teardown_failed,
     );
     drop(globals);
+    note_list_gaps(opts, &mut res, vite_failed);
     Ok((res, teardown_failed))
+}
+
+/// What a whole run leaves out of its `--deps-json` list.
+fn note_list_gaps(opts: &Options, results: &mut [FileResult], vite_failed: bool) {
+    if vite_failed {
+        crate::deps_json::mark_all(results, "the Vite module graph is not known");
+    }
+    let failed: usize = results.iter().map(|result| result.failed as usize).sum();
+    if opts.bail > 0 && failed >= opts.bail {
+        crate::deps_json::mark_all(results, "the run stopped early (--bail)");
+    }
 }
 
 fn unhandled_exit_code(opts: &Options, files: &[PathBuf], has_errors: bool) -> i32 {
@@ -2352,7 +2400,12 @@ fn collect_vite_inputs(
             )
         }
         Err(error) => {
-            eprintln!("turbo-test: --since-last-run: {error}; affected tests will rerun until the graph is available.");
+            if std::env::var_os("TURBO_RUN_HISTORY").is_some() {
+                eprintln!("turbo-test: --since-last-run: {error}; affected tests will rerun until the graph is available.");
+            }
+            if crate::deps_json::tracing() {
+                eprintln!("turbo-test: --deps-json: {error}; the lists are marked as incomplete.");
+            }
             (HashMap::new(), true)
         }
     }
@@ -2429,6 +2482,7 @@ fn record_run_dependencies(
     if let Some(global) = global {
         for result in results.iter_mut() {
             if let Some(deps) = &mut result.dependencies {
+                crate::deps_json::mark_configs(deps, &global);
                 for (path, hash) in &global {
                     deps.entry(path.clone()).or_insert_with(|| hash.clone());
                 }
@@ -2439,8 +2493,13 @@ fn record_run_dependencies(
         .env
         .iter()
         .any(|(key, _)| *key == "TURBO_TEST_NAME_PATTERN");
-    crate::run_history::record(root, files, results, partial, graph_failed);
+    if std::env::var_os("TURBO_RUN_HISTORY").is_some() {
+        crate::run_history::record(root, files, results, partial, graph_failed);
+    }
 }
+
+/// Its process outlives a file, and what it starts or provides is not a file.
+const GLOBAL_SCRIPT: &str = "runs a global setup or teardown";
 
 /// Run a jest `globalSetup` or `globalTeardown` script if configured.
 /// Returns `Some(1)` when the script fails (for globalSetup: abort the run).
@@ -2456,6 +2515,7 @@ fn run_jest_global_script(globals: &mut Option<runner::JestGlobalRealm>, key: &s
         scripts.teardown
     };
     let path = path?;
+    crate::deps_json::incomplete(GLOBAL_SCRIPT);
     let realm = globals.get_or_insert_with(runner::JestGlobalRealm::default);
     if let Err(e) = realm.run(&path, &scripts.root_dir) {
         eprintln!("{key} failed: {e}");
@@ -2473,6 +2533,7 @@ fn run_vitest_global_script(
     if paths.is_empty() {
         return None;
     }
+    crate::deps_json::incomplete(GLOBAL_SCRIPT);
     let realm = globals.get_or_insert_with(runner::JestGlobalRealm::default);
     let result = if key == "globalSetup" {
         paths

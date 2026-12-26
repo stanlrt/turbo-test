@@ -1,6 +1,6 @@
 //! Per-test dependency fingerprints, captured while a test file executes.
-use std::cell::RefCell;
-use std::collections::HashMap;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
@@ -10,14 +10,16 @@ use crate::cli::FileResult;
 
 pub type Fingerprints = HashMap<String, String>;
 pub type History = HashMap<String, Value>;
-const MISSING: &str = "<turbo-test:missing>";
+pub(crate) const MISSING: &str = "<turbo-test:missing>";
 const UNREADABLE: &str = "<turbo-test:unreadable>";
-const UNRESOLVED: &str = "<turbo-test:unresolved-import>";
-const RESOLUTION: &str = "<turbo-test:resolution>:";
-const CANDIDATE: &str = "<turbo-test:candidate>:";
+pub(crate) const UNRESOLVED: &str = "<turbo-test:unresolved-import>";
+pub(crate) const RESOLUTION: &str = "<turbo-test:resolution>:";
+pub(crate) const CANDIDATE: &str = "<turbo-test:candidate>:";
 const SCHEMA: u64 = 1;
 thread_local! {
     static ACTIVE: RefCell<Option<Fingerprints>> = const { RefCell::new(None) };
+    /// Inside [`static_imports`], whose text scan also finds words that are no imports.
+    static SCANNING: Cell<bool> = const { Cell::new(false) };
     static RESOLUTION_INPUTS: RefCell<Vec<Fingerprints>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -95,8 +97,26 @@ pub fn begin(file: &Path) {
     if std::env::var_os("TURBO_RECORD_DEPENDENCIES").is_none() {
         return;
     }
+    crate::deps_json::begin(file);
     ACTIVE.with(|active| *active.borrow_mut() = Some(HashMap::new()));
     capture(file);
+}
+
+/// Add an entry that is not a resolver input; the first state of `key` stays.
+pub(crate) fn mark(key: String, state: impl FnOnce() -> String) {
+    ACTIVE.with(|active| {
+        if let Some(deps) = active.borrow_mut().as_mut() {
+            deps.entry(key).or_insert_with(state);
+        }
+    });
+}
+
+/// Run `action` outside a test file; returns what it recorded.
+pub(crate) fn recorded<T>(action: impl FnOnce() -> T) -> (T, Fingerprints) {
+    let before = ACTIVE.replace(Some(HashMap::new()));
+    let value = action();
+    let inputs = ACTIVE.replace(before).unwrap_or_default();
+    (value, inputs)
 }
 
 pub fn enabled() -> bool {
@@ -119,6 +139,11 @@ fn candidate_state(path: &Path) -> Option<String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(MISSING.into()),
         Err(_) => None,
     }
+}
+
+/// What a resolver finds at a path it only looks at: a file, a folder, or nothing.
+pub(crate) fn candidate(path: &Path) -> String {
+    candidate_state(path).unwrap_or_else(|| UNREADABLE.into())
 }
 
 struct ResolutionCapture;
@@ -176,9 +201,7 @@ pub fn capture_resolution_candidate(path: &Path) {
     }
     let lexical = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     let name = format!("{CANDIDATE}{}", lexical.to_string_lossy());
-    capture_resolution_value(name, || {
-        candidate_state(&lexical).unwrap_or_else(|| UNREADABLE.into())
-    });
+    capture_resolution_value(name, || candidate(&lexical));
 }
 
 /// Keep canonical content keys; add lexical identities only where resolution crossed links.
@@ -238,6 +261,10 @@ pub fn capture_unresolved(spec: &str, from_dir: &Path) {
     if relative && path.extension().is_some() && !spec.contains(['?', '#']) {
         capture(&path);
     } else {
+        if !SCANNING.get() {
+            let spec = spec.split_whitespace().collect::<Vec<_>>().join(" ");
+            crate::deps_json::incomplete(&format!("the import '{spec}' could not be resolved"));
+        }
         ACTIVE.with(|active| {
             if let Some(deps) = active.borrow_mut().as_mut() {
                 deps.insert(UNRESOLVED.into(), UNREADABLE.into());
@@ -246,23 +273,27 @@ pub fn capture_unresolved(spec: &str, from_dir: &Path) {
     }
 }
 
+/// The files that configure a run, in any folder at or above a test.
+pub(crate) fn config_names() -> impl Iterator<Item = &'static str> {
+    const OTHERS: [&str; 7] = [
+        "jest.config.js",
+        "jest.config.cjs",
+        "jest.config.mjs",
+        "jest.config.ts",
+        "jest.config.json",
+        "package.json",
+        "tsconfig.json",
+    ];
+    let vitest = crate::launcher::VITEST_CONFIG_FILES;
+    vitest.into_iter().chain(OTHERS)
+}
+
 pub fn capture_project_inputs(root: &Path) {
     if !enabled() {
         return;
     }
     for dir in root.ancestors() {
-        for name in crate::launcher::VITEST_CONFIG_FILES.iter().chain(
-            [
-                "jest.config.js",
-                "jest.config.cjs",
-                "jest.config.mjs",
-                "jest.config.ts",
-                "jest.config.json",
-                "package.json",
-                "tsconfig.json",
-            ]
-            .iter(),
-        ) {
+        for name in config_names() {
             capture_config(&dir.join(name), name);
         }
     }
@@ -287,12 +318,24 @@ fn capture_config(path: &Path, name: &str) {
     }
 }
 
+/// The imports a text scan of `file` finds, transitively. A name it cannot resolve is a gap
+/// only if the run needs it, and then the run resolves it itself.
+pub fn static_imports(
+    file: &Path,
+    memo: &mut HashMap<PathBuf, HashSet<PathBuf>>,
+) -> HashSet<PathBuf> {
+    SCANNING.set(true);
+    let imports = crate::graph::transitive_imports(file, memo);
+    SCANNING.set(false);
+    imports
+}
+
 pub fn capture_with_imports(path: &Path) {
     if !enabled() {
         return;
     }
     capture(path);
-    for dep in crate::graph::transitive_imports(path, &mut HashMap::new()) {
+    for dep in static_imports(path, &mut HashMap::new()) {
         capture(&dep);
     }
 }
@@ -318,6 +361,19 @@ pub fn record(
     write_history(root, &history);
 }
 
+pub(crate) fn mentions_only(source: &str) -> bool {
+    source.contains(".only(") || source.contains(".only.")
+}
+
+/// The entries `--since-last-run` compares: without the ones only `--deps-json` reads.
+fn compared(deps: &Fingerprints) -> Fingerprints {
+    let entries = deps.iter();
+    entries
+        .filter(|(key, _)| !key.starts_with(crate::deps_json::MARK))
+        .map(|(key, state)| (key.clone(), state.clone()))
+        .collect()
+}
+
 fn update_record(
     history: &mut History,
     files: &[PathBuf],
@@ -328,6 +384,7 @@ fn update_record(
     let (Some(file), Some(deps)) = (files.get(result.idx), &result.dependencies) else {
         return;
     };
+    let deps = &compared(deps);
     let key = key(file);
     if graph_failed {
         history.insert(
@@ -336,9 +393,7 @@ fn update_record(
         );
         return;
     }
-    let only = std::fs::read_to_string(file)
-        .ok()
-        .is_some_and(|source| source.contains(".only(") || source.contains(".only."));
+    let only = std::fs::read_to_string(file).is_ok_and(|source| mentions_only(&source));
     let failed = result.failed_file || !result.unhandled_errors.is_empty();
     if partial || only {
         if let Some(previous) = history.get_mut(&key) {

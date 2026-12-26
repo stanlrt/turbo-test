@@ -1820,6 +1820,27 @@ fn unreadable_local_config_stops_ancestor_environment_inheritance() {
 }
 
 #[test]
+fn deps_json_records_without_selecting_or_keeping_a_history() {
+    let t = Tmp::new("deps-json");
+    t.file("a.test.js", T);
+    for args in [
+        &["--deps-json", "out/deps.json"][..],
+        &["--deps-json=out/deps.json"][..],
+    ] {
+        let p = run_plan(&t, args);
+        assert_eq!(argv(&p), vec!["a.test.js"]);
+        let target = t.0.join("out/deps.json");
+        assert_eq!(env_of(&p, "TURBO_DEPS_JSON"), target.to_str());
+        assert_eq!(env_of(&p, "TURBO_RECORD_DEPENDENCIES"), Some("1"));
+        assert_eq!(env_of(&p, "TURBO_RUN_HISTORY"), None);
+    }
+    let both = run_plan(&t, &["--deps-json", "deps.json", "--since-last-run"]);
+    assert_eq!(env_of(&both, "TURBO_RUN_HISTORY"), Some("1"));
+    let missing = run_plan(&t, &["--deps-json", "--since-last-run"]);
+    assert_eq!(missing.outcome, Err(1));
+}
+
+#[test]
 fn inline_false_since_last_run_flags_disable_previous_enablement() {
     let t = Tmp::new("since-inline-false");
     t.file("a.test.js", T);

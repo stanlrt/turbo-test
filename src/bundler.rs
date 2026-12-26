@@ -130,6 +130,40 @@ fn collect_relative_specs(js: &str) -> Vec<String> {
     c.specs.into_iter().filter(|s| is_relative(s)).collect()
 }
 
+/// Follows relative imports as [`bundle`] and as esbuild, its fallback, do.
+pub(crate) struct RelativeImports([oxc_resolver::Resolver; 2]);
+
+impl RelativeImports {
+    pub(crate) fn new() -> Self {
+        let extensions = [".tsx", ".ts", ".jsx", ".js", ".css", ".json"];
+        let esbuild = oxc_resolver::ResolveOptions {
+            extensions: extensions.map(String::from).to_vec(),
+            ..make_resolver().options().clone()
+        };
+        Self([make_resolver(), oxc_resolver::Resolver::new(esbuild)])
+    }
+
+    /// The files `source` (the text of `file`) names with a relative specifier, a superset of
+    /// what is inlined (dynamic imports included), and the paths looked at to find them.
+    pub(crate) fn of(&self, file: &Path, source: &str) -> (Vec<PathBuf>, Vec<PathBuf>) {
+        let mut specs = collect_relative_specs(source);
+        specs.extend(crate::graph::extract_specifiers(source));
+        let specs = specs.iter().filter(|spec| is_relative(spec));
+        let folder = file.parent().unwrap_or(Path::new("/"));
+        let (mut files, mut probed) = (Vec::new(), Vec::new());
+        for (spec, resolver) in specs.flat_map(|spec| self.0.iter().map(move |r| (spec, r))) {
+            let mut looked = oxc_resolver::ResolveContext::default();
+            let found = resolver.resolve_with_context(folder, spec, None, &mut looked);
+            files.extend(found.ok().map(|found| found.full_path()));
+            probed.extend(looked.missing_dependencies);
+            probed.extend(looked.file_dependencies);
+        }
+        probed.sort();
+        probed.dedup();
+        (files, probed)
+    }
+}
+
 enum Module {
     /// stub body for an asset module.
     Stub(&'static str),

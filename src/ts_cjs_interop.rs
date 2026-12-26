@@ -72,6 +72,35 @@ fn parent_specs(value: &Value) -> Vec<&str> {
         _ => Vec::new(),
     }
 }
+/// The files the tsconfig at `path` extends or references; `None` for one that is not there.
+/// Notes what finding them looked at, and a config that cannot be read.
+pub(crate) fn linked(path: &Path) -> Vec<Option<PathBuf>> {
+    let Some(value) = config(path) else {
+        crate::run_history::capture_unknown_config(path);
+        return Vec::new();
+    };
+    let specs = parent_specs(&value).into_iter();
+    let bases = specs.map(|spec| existing(parent_path(path, spec)?));
+    bases.chain(referenced(path, &value)).collect()
+}
+/// `references` name a tsconfig or the folder of a `tsconfig.json`.
+fn referenced(path: &Path, value: &Value) -> Vec<Option<PathBuf>> {
+    let folder = path.parent().unwrap_or(Path::new("."));
+    let list = value["references"].as_array().into_iter().flatten();
+    list.filter_map(|entry| entry["path"].as_str())
+        .map(|name| {
+            let named = folder.join(name);
+            let inside = named.join("tsconfig.json");
+            crate::run_history::capture_resolution_candidate(&inside);
+            existing(inside).or_else(|| existing(named))
+        })
+        .collect()
+}
+/// `path` when a file is there, in the one spelling that every folder leading to it shares.
+fn existing(path: PathBuf) -> Option<PathBuf> {
+    let folder = crate::canon::canonicalize(path.parent()?).ok()?;
+    Some(folder.join(path.file_name()?)).filter(|path| path.is_file())
+}
 fn enter_config(path: &Path, stack: &mut HashSet<PathBuf>) -> Option<PathBuf> {
     let path = crate::canon::canonicalize(path).ok()?;
     if stack.len() >= 32 || !stack.insert(path.clone()) {

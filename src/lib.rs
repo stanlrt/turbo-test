@@ -18,6 +18,7 @@ pub mod colors;
 pub mod coverage;
 pub mod coverage_branch;
 pub mod crypto_compat;
+pub(crate) mod deps_json;
 #[cfg(feature = "dom-raster")]
 mod dom_raster;
 pub mod encrypted_pkcs8;
