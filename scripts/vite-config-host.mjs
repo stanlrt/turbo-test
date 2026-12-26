@@ -52,6 +52,7 @@ const takeOption = (name) => {
 };
 const configFile = takeOption("--config");
 const mode = takeOption("--mode");
+const dir = takeOption("--dir");
 const filters = args;
 
 const toPattern = (value) =>
@@ -219,6 +220,7 @@ const vitest = await vitestNode.createVitest("test", {
   root: cwd,
   config: configFile,
   mode,
+  ...(dir && { dir }),
   watch: false,
   run: true,
   reporters: [],

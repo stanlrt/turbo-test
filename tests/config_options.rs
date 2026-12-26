@@ -673,6 +673,13 @@ export default { test: { dir: resolve(__dirname, process.env.UNSET_DIR || 'unit'
         let all = outcome(&p, mode, &[], &[]);
         assert_eq!(all.1, ["one.test.ts: a=passed"], "{mode}");
     }
+    let config = "export default { test: { dir: 'unit' } }\n";
+    let files = [("unit/one.test.ts", PASSES), ("other/two.test.ts", PASSES)];
+    let p = project("dir-flag", config, &files);
+    for mode in MODES {
+        let all = outcome(&p, mode, &["--dir", "other"], &[]);
+        assert_eq!(all.1, ["two.test.ts: a=passed"], "{mode}");
+    }
 }
 
 #[test]

@@ -2534,10 +2534,15 @@ fn run_vite_host(raw: &[String], cwd: &Path) {
         }
         return;
     }
-    let config = named_value(&args, &["--config", "-c"]).map(|c| absolute_in(cwd, Path::new(&c)));
+    let path = |names: &[&str]| {
+        let path = named_value(&args, names);
+        path.map(|path| absolute_in(cwd, Path::new(&path)))
+    };
+    let (config, dir) = (path(&["--config", "-c"]), path(&["--dir"]));
     let given = crate::vite_host::Given {
         config: config.as_deref(),
         mode: mode.as_deref(),
+        dir: dir.as_deref(),
     };
     let base = std::env::var_os("TURBO_CACHE_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
     let out = base.join(format!("vite-host-{}", std::process::id()));

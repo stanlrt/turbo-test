@@ -169,15 +169,15 @@ below the test's own options; the lowest `priority` number wins when tags disagr
 The config is parsed, not run, and the tag settings are read only where it is certain what applies. The
 default export (or `module.exports =`) is followed through object literals and their spreads, names with
 one definition, `defineConfig`, `defineProject`, `mergeConfig`, and functions whose only `return` is their
-last statement. The values must be literals. Everything else is unknown: a condition, several `return`s, a
-call of another function, another module, a value that comes before the spread of an unknown one, a `var`
+last statement. The tag definitions must be literals. Everything else is unknown: a condition that needs more
+than `process.env` and literals, several `return`s, a call of another function, another module, a value that comes before the spread of an unknown one, a `var`
 that may not be set yet, and a name that the file does anything else with than read it into the config
 (it could change it there).
 
 - Unknown `tags`: a test with a tag that is not among the known ones is an error, also with
   `strictTags: false`. Tests without tags run.
 - Unknown `strictTags`: the same error. Pass `--strictTags` or `--no-strictTags` to replace the setting.
-- Unknown `tagsFilter`: the run stops, if the config file names the setting (a comment does not count).
+- Unknown `tagsFilter`: the run stops, if the unknown part of `test` has the setting.
   Pass `--tagsFilter` to replace it.
 
 A `tagsFilter` that this file does not name is not seen, and gives no error: one that is only in another
@@ -188,41 +188,49 @@ Tag settings hold for the whole run, not for one of `test.projects` as in Vitest
 tags; a tag that they define differently counts as unknown, and so does a `tagsFilter` or `strictTags` of
 one project.
 
-These options of `test` decide which tests run and how. The command line wins over each:
+These options of `test` decide which tests run and how. Where a flag has the same name, the command line wins:
+`--allowOnly`, `--testNamePattern`, `--retry`, `--globals`, `--dir`, `--coverage` with its options and
+`--sequence.concurrent`. There is no flag for the others: `--repeats`, `--sequence.seed`, `--sequence.shuffle`,
+`--sequence.hooks`, `--sequence.setupFiles` and `--typecheck` are refused.
+
+Besides literals, a value may use `process.env.NAME`, `===`, `!==`, `!`, `??`, `||`, `&&`, `a ? b : c`, templates,
+spreads of known lists and objects, and names with one definition. The parsed config is not run, so a call is not known.
 
 | Option | Read from the parsed config | A value that cannot be read |
 | --- | --- | --- |
-| `allowOnly` | a literal, `process.env.NAME`, `!` before one of these, and `a ? b : c` of them | stops the run; pass `--allowOnly` or `--no-allowOnly` |
+| `allowOnly` | any known value | stops the run; pass `--allowOnly` or `--no-allowOnly` |
 | `testNamePattern` | a regular expression literal or a string | stops the run; pass `--testNamePattern` |
-| `repeats` | a number | stops the run |
+| `repeats` | a number, or a string with one | stops the run |
 | `sequence.hooks` | `'stack'`, `'list'` or `'parallel'` | stops the run |
-| `sequence.shuffle` | as `allowOnly`, or `{ tests }` | stops the run |
+| `sequence.shuffle` | `true`, `false` or `{ tests, files }` | stops the run |
 | `sequence.seed` | a number | another seed is taken, as without the option |
 | `resolveSnapshotPath` | never: it is a function | stops the run |
-| `env` | an object of literals | stops the run |
-| `dir`, `includeSource` | a string; a list of strings | stops the run |
+| `env` | an object | the variable is not set, and the run names it at its end |
+| `dir`, `includeSource` | a string, also from `resolve`, `join`, `dirname`, `__dirname`, `import.meta` and `fileURLToPath`; a list of strings | stops the run |
 | `retry` | a number, or `{ count }` | is left out |
 | `globals` | `false` hides the globals, unless `--globals` is passed | is left out: the globals are there, as without the option |
 
-As with the tags, an option that the config file does not name is not seen, and gives no error: one that is
-only in another module, or that a plugin sets. Neither is one of a project in `test.projects`.
+As with the tags, an option that the unknown part of `test` does not have in this file is not seen, and gives no
+error: one that is only in another module, or that a plugin sets. An option of the same name in another part of
+the config (`build.rollupOptions.output.dir`) does not count. Neither is one of a project in `test.projects`.
 
 A `testNamePattern` that is not a regular expression stops the run, in the config and on the command line.
 
 Where no flag replaces a value that cannot be read, set `TURBO_VITE_MODULES=1`: Vite then runs the config.
 
-A run with `sequence.shuffle` prints its seed. The order of the tests is that of Vitest for the same seed. The
+A run with `sequence.shuffle` prints its seed. The seed also holds for a `describe` with `shuffle` of its own. The order of the tests is that of Vitest for the same seed. The
 order of the files is not changed (`shuffle: { files: true }`): they run on several threads.
 
 `typecheck.enabled` checks nothing here. The files that Vitest would check are not run as tests, and the run names
 them at its end; `vitest run --typecheck.only` checks them.
 
 `coverage.enabled: true` turns on the [coverage of this runner](CLI.md#coverage), with the thresholds, `include`,
-`exclude`, reporters and folder of the config; `--no-coverage` turns it off. With `include`, files that no test
+`exclude`, reporters and folder of the config; `--no-coverage` turns it off. `--coverage` turns it on for a
+config that does not, with the thresholds, `include` and `exclude` of the config. With `include`, files that no test
 loads count too, as in Vitest. A threshold that the runner cannot check (for a file pattern, a negative number, or
 an object as `perFile`) stops the run, and so does `provider: 'custom'`. The run says at its end which reporters it
-does not write. With `TURBO_VITE_MODULES=1` nothing measures coverage: thresholds stop the run, and without them the
-run says so at its end. A `coverage` block without `enabled: true` turns nothing on.
+does not write. With `TURBO_VITE_MODULES=1` nothing measures coverage: thresholds stop the run, also with `--coverage`, and
+without them the run says so at its end. A `coverage` block without `enabled: true` turns nothing on.
 
 A `retry` with a `delay` or a `condition` stops the run: this runner has neither. With
 `TURBO_VITE_HOST=1` and `TURBO_VITE_MODULES=1` every value is known, and each of `test.projects` has its own.

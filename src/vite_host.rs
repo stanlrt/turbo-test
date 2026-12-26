@@ -57,6 +57,7 @@ fn write_host(out_dir: &Path) -> Result<PathBuf, String> {
 pub struct Given<'a> {
     pub config: Option<&'a Path>,
     pub mode: Option<&'a str>,
+    pub dir: Option<&'a Path>,
 }
 
 /// Resolve the config for `root` (and an explicit `--config` or `--mode`), write it under `out_dir` and
@@ -133,6 +134,9 @@ fn host_command(root: &Path, given: Given, script: &Path, task: &str) -> Command
     }
     if let Some(mode) = given.mode {
         command.arg("--mode").arg(mode);
+    }
+    if let Some(dir) = given.dir {
+        command.arg("--dir").arg(dir);
     }
     command
 }
@@ -298,6 +302,7 @@ struct ServeSpec {
     root: PathBuf,
     config: Option<PathBuf>,
     mode: Option<String>,
+    dir: Option<PathBuf>,
     script: PathBuf,
 }
 impl ServeSpec {
@@ -305,6 +310,7 @@ impl ServeSpec {
         Given {
             config: self.config.as_deref(),
             mode: self.mode.as_deref(),
+            dir: self.dir.as_deref(),
         }
     }
 }
@@ -461,6 +467,7 @@ pub fn serve(
         root: root.to_path_buf(),
         config: given.config.map(Path::to_path_buf),
         mode: given.mode.map(String::from),
+        dir: given.dir.map(Path::to_path_buf),
         script: script.clone(),
     };
     *SERVE_SPEC.lock().unwrap() = Some(spec);

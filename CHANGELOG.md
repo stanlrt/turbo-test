@@ -100,6 +100,13 @@ All notable changes to `@miaskiewicz/turbo-test`. Format based on
 - `coverage.enabled: true` in a config turns coverage on and checks its thresholds. A threshold that this runner cannot
   check stops the run, and `--no-coverage` turns coverage off.
   With `TURBO_VITE_MODULES=1` thresholds stop the run, since nothing measures coverage there.
+- A parsed config that has `dir`, `env` or `repeats` only in another part (`build.lib.dir`) no longer stops the run.
+  Conditions and values with `process.env` and literals are read, and `dir` from `resolve(__dirname, …)`. A variable
+  of `env` that cannot be read is named at the end of the run instead of stopping it.
+- `--coverage` with `TURBO_VITE_HOST=1` checks the thresholds of the config, and with `TURBO_VITE_MODULES=1`, where
+  nothing measures coverage, thresholds stop the run. `coverage.include` takes `src`, `src.ts` and `./src/**`.
+- `sequence.seed` without `sequence.shuffle` is the seed of a `describe` with `shuffle`, `repeats: '2'` counts as 2,
+  and `--dir` works where Vite resolves the config.
 - With `typecheck.enabled` the run says at its end which files it does not check. The `include` of `typecheck` is
   no longer taken for the one of the tests.
 - Test tags follow Vitest: a test has one mode (only, then skip, then todo) of the merged options of its describes,
