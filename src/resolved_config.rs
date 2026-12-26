@@ -37,6 +37,8 @@ pub struct Resolved {
     pub global_setup: bool,
     /// `test.coverage` of the root config.
     pub coverage: Value,
+    /// The seed that the run prints: something runs in a random order.
+    pub seed: Option<f64>,
     by_file: HashMap<PathBuf, usize>,
     env_cache: RwLock<HashMap<PathBuf, String>>,
 }
@@ -131,6 +133,7 @@ pub fn parse(text: &str) -> Result<Resolved, String> {
         projects,
         global_setup: json["globalSetup"] == true,
         coverage: json["coverage"].clone(),
+        seed: json["seed"].as_f64(),
         by_file,
         env_cache: RwLock::new(HashMap::new()),
     })

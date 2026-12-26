@@ -432,6 +432,12 @@ fn repeats_of_the_config_is_the_default_of_a_test() {
             "{mode}"
         );
     }
+    // Vitest compares a string as a number
+    let config = "export default { test: { repeats: '2' } }\n";
+    let p = project("repeats-text", config, &[("a.test.ts", THIRD_RUN_FAILS)]);
+    for mode in MODES {
+        assert_eq!(outcome(&p, mode, &[], &[]).0, 1, "{mode}");
+    }
     let files = [
         ("one.test.ts", THIRD_RUN_FAILS),
         ("two.test.ts", THIRD_RUN_FAILS),
@@ -536,6 +542,25 @@ fn sequence_shuffle_of_the_config_runs_the_tests_in_the_order_of_the_seed() {
                 let seed = text.contains("Running tests with seed \"");
                 assert_eq!(seed, expected != declared, "{mode} {shuffle} {text}");
             }
+        }
+    }
+}
+
+/// `sequence.shuffle` is off: only the describe is in a random order, that of the seed.
+#[test]
+fn the_seed_of_the_config_is_that_of_a_describe_with_shuffle() {
+    let test = ORDER.replace("shuffle: false", "shuffle: true");
+    for (name, sequence, is_shown) in [
+        ("seed-only", "seed: 2", false),
+        ("seed-files", "shuffle: { files: true }, seed: 2", true),
+    ] {
+        let config = format!("export default {{ test: {{ sequence: {{ {sequence} }} }} }}\n");
+        let p = project(name, &config, &[("a.test.ts", &test)]);
+        for mode in MODES {
+            let text = run(&p, mode, &[], &[]).all();
+            assert!(text.contains("ran abcdefghikjl"), "{mode} {text}");
+            let shown = text.contains("Running tests with seed \"2\"");
+            assert_eq!(shown, is_shown, "{mode} {name} {text}");
         }
     }
 }

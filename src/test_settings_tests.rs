@@ -147,6 +147,9 @@ fn runtime(options: &str) -> serde_json::Value {
 #[test]
 fn repeats_is_a_number_or_stops_the_run() {
     assert_eq!(runtime("repeats: 2")["repeats"], 2.0);
+    // (JavaScript compares the string as a number)
+    assert_eq!(runtime("repeats: '2'")["repeats"], 2.0);
+    assert!(test("repeats: 'two'").is_err());
     assert_eq!(runtime("retry: 2"), serde_json::json!({}));
     let error = test("repeats: count()").unwrap_err();
     assert!(error.starts_with("cannot read test.repeats from the config: vitest.config.ts:1:"));
@@ -168,13 +171,16 @@ fn a_setting_can_be_inside_another() {
 
 #[test]
 fn shuffle_is_a_boolean_or_an_object_and_a_seed_is_always_known() {
-    let seeded = serde_json::json!({ "sequenceShuffle": true, "sequenceSeed": 3.0 });
-    let none = serde_json::json!({});
+    let all = serde_json::json!({ "sequenceShuffle": true, "sequenceSeed": 3.0, "shownSeed": 3.0 });
+    // (a `describe` can have `shuffle` of its own)
+    let seed_only = serde_json::json!({ "sequenceSeed": 3.0 });
+    let files = serde_json::json!({ "sequenceSeed": 3.0, "shownSeed": 3.0 });
     for (options, expected) in [
-        ("shuffle: true, seed: 3", &seeded),
-        ("shuffle: { tests: true }, seed: 3", &seeded),
-        ("shuffle: { files: true }, seed: 3", &none),
-        ("shuffle: false, seed: 3", &none),
+        ("shuffle: true, seed: 3", &all),
+        ("shuffle: { tests: true }, seed: 3", &all),
+        ("shuffle: { files: true }, seed: 3", &files),
+        ("shuffle: false, seed: 3", &seed_only),
+        ("seed: 3", &seed_only),
     ] {
         let read = runtime(&format!("sequence: {{ {options} }}"));
         assert_eq!(&read, expected, "{options}");

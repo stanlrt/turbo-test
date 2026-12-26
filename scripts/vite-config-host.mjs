@@ -202,6 +202,13 @@ function serialiseProject(project, specs) {
   };
 }
 
+// The seed that Vitest prints when something runs in a random order. (Vitest 3 has no getSeed.)
+function shownSeed() {
+  if (vitest.getSeed) return vitest.getSeed();
+  const random = [vitest.config, ...vitest.projects.map((project) => project.config)].find(({ sequence }) => sequence?.shuffle);
+  return random?.sequence.seed;
+}
+
 // A config may set process.env while it loads (apps/tv pins TZ); Vitest's workers inherit it.
 const envBefore = { ...process.env };
 // What `vitest run` sets before it loads the config (prepareVitest).
@@ -246,7 +253,7 @@ try {
     for (const key of new Set([...Object.keys(envBefore), ...Object.keys(process.env)])) {
       if (envBefore[key] !== process.env[key]) processEnv[key] = process.env[key] ?? null;
     }
-    const config = { schema: "jos-vitest-config/2", vitest: vitestNode.version ?? null, vite: vitestNode.viteVersion, root: cwd, processEnv, globalSetup: hasGlobalSetup(vitest), coverage: serialiseCoverage(vitest.config.coverage), projects };
+    const config = { schema: "jos-vitest-config/2", vitest: vitestNode.version ?? null, vite: vitestNode.viteVersion, root: cwd, processEnv, globalSetup: hasGlobalSetup(vitest), seed: shownSeed(), coverage: serialiseCoverage(vitest.config.coverage), projects };
     if (!serve && !hold) process.stdout.write(JSON.stringify(config, null, 1));
     else tell(config);
     if (serve) await serveTransforms(vitest);

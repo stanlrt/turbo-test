@@ -57,12 +57,9 @@ pub fn shuffle_seed() -> Option<String> {
     let parsed = || {
         let settings = std::env::var(RUNTIME_ENV).ok()?;
         let settings: serde_json::Value = serde_json::from_str(&settings).ok()?;
-        settings["sequenceSeed"].as_f64()
+        settings["shownSeed"].as_f64()
     };
-    let resolved = |config: &crate::resolved_config::Resolved| {
-        let mut sequences = config.projects.iter().map(|it| &it.raw["sequence"]);
-        sequences.find(|it| it["shuffle"] == true)?["seed"].as_f64()
-    };
+    let resolved = |config: &crate::resolved_config::Resolved| config.seed;
     let config = crate::resolved_config::active();
     let seed = config.map_or_else(parsed, resolved);
     seed.map(|seed| seed.to_string())
@@ -320,16 +317,19 @@ impl<'a> Reader<'_, 'a> {
         runtime: &mut serde_json::Map<String, serde_json::Value>,
     ) -> Result<(), String> {
         let text = |value: serde_json::Value| value.is_string().then_some(value);
-        let repeats = self.read("repeats", VITE_READS, |it| it.as_f64())?;
+        let repeats = self.read("repeats", VITE_READS, |it| number(&it))?;
         let hooks = self.read("sequence.hooks", VITE_READS, text)?;
         let shuffle = self.read("sequence.shuffle", VITE_READS, shuffles)?;
-        let shuffle = shuffle.unwrap_or_default();
+        let (tests, files) = shuffle.unwrap_or_default();
         self.read("resolveSnapshotPath", VITE_READS, |_| None::<()>)?;
+        let seed = self.seed(tests || files);
         let settings = [
             ("repeats", repeats.map(Into::into)),
             ("sequenceHooks", hooks),
-            ("sequenceSeed", shuffle.then(|| self.seed())),
-            ("sequenceShuffle", shuffle.then_some(true.into())),
+            ("shownSeed", seed.clone().filter(|_| tests || files)),
+            // (a `describe` can have `shuffle` of its own)
+            ("sequenceSeed", seed),
+            ("sequenceShuffle", tests.then_some(true.into())),
         ];
         let set = settings.into_iter();
         runtime.extend(set.filter_map(|(key, value)| Some((key.to_string(), value?))));
@@ -403,11 +403,11 @@ impl<'a> Reader<'_, 'a> {
     }
 
     /// A seed that is not known is one like `Date.now()`: another one does as well.
-    fn seed(&self) -> serde_json::Value {
+    fn seed(&self, is_needed: bool) -> Option<serde_json::Value> {
         let seed = self.value("sequence.seed").ok().flatten();
         let known = seed.and_then(|it| self.config.known(it)).flatten();
-        let known = known.filter(serde_json::Value::is_number);
-        known.unwrap_or_else(seed_of_now)
+        let known = known.and_then(|it| number(&it)).map(Into::into);
+        known.or_else(|| is_needed.then(seed_of_now))
     }
 
     /// A count that is not a literal is left out: without it a test fails that could pass.
@@ -446,12 +446,25 @@ fn pattern(value: &Expression) -> Option<(String, String)> {
     Some((source, it.regex.flags.to_string().replace('g', "")))
 }
 
-/// Whether the tests of a file run in a random order.
-fn shuffles(shuffle: serde_json::Value) -> Option<bool> {
-    match shuffle {
-        serde_json::Value::Object(it) => Some(it.get("tests").is_some_and(|it| it == true)),
+/// A number, or a string that JavaScript compares as one.
+pub fn number(value: &serde_json::Value) -> Option<f64> {
+    let text = || value.as_str()?.trim().parse().ok();
+    value.as_f64().or_else(text)
+}
+
+/// Whether the tests of a file, and the files, run in a random order.
+fn shuffles(shuffle: serde_json::Value) -> Option<(bool, bool)> {
+    let part = |key: &str| Some(is_true(&Some(shuffle.get(key)?.clone())));
+    match &shuffle {
+        serde_json::Value::Object(_) => Some((
+            part("tests").unwrap_or_default(),
+            part("files").unwrap_or_default(),
+        )),
         serde_json::Value::Array(_) => None,
-        shuffle => Some(is_true(&Some(shuffle))),
+        _ => {
+            let both = is_true(&Some(shuffle));
+            Some((both, both))
+        }
     }
 }
 

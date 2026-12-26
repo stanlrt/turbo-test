@@ -2522,7 +2522,7 @@ fn push_test_settings(raw: &serde_json::Value, parts: &mut Vec<String>) {
     if let Some(count) = retry.as_u64().or(retry["count"].as_u64()) {
         parts.push(format!("retry: {count}"));
     }
-    if let Some(repeats) = raw["repeats"].as_f64() {
+    if let Some(repeats) = crate::test_settings::number(&raw["repeats"]) {
         parts.push(format!("repeats: {repeats}"));
     }
     let pattern = &raw["testNamePattern"];
@@ -2533,14 +2533,21 @@ fn push_test_settings(raw: &serde_json::Value, parts: &mut Vec<String>) {
             json_string(flags)
         ));
     }
-    if let Some(hooks) = raw["sequence"]["hooks"].as_str() {
+    push_sequence(&raw["sequence"], parts);
+}
+
+fn push_sequence(sequence: &serde_json::Value, parts: &mut Vec<String>) {
+    if let Some(hooks) = sequence["hooks"].as_str() {
         parts.push(format!("sequenceHooks: {}", json_string(hooks)));
     }
-    if raw["sequence"]["shuffle"] == true {
-        let seed = &raw["sequence"]["seed"];
-        parts.push(format!("sequenceShuffle: true, sequenceSeed: {seed}"));
+    // (a `describe` can have `shuffle` of its own)
+    if let Some(seed) = sequence["seed"].as_f64() {
+        parts.push(format!("sequenceSeed: {seed}"));
     }
-    if raw["sequence"]["concurrent"] == true {
+    if sequence["shuffle"] == true {
+        parts.push("sequenceShuffle: true".into());
+    }
+    if sequence["concurrent"] == true {
         parts.push("sequenceConcurrent: true".into());
     }
 }
