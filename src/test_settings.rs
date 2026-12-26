@@ -2,7 +2,7 @@
 //! config's syntax tree, and one that cannot be read stops the run.
 
 use crate::config_export::{is_undefined, Config, Gap, Node, Slot};
-use crate::tags_config::literal_json;
+use crate::tags_config::{literal_json, string_value};
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{Expression, UnaryOperator};
 use oxc_parser::Parser;
@@ -13,12 +13,17 @@ use std::path::Path;
 #[derive(Debug, Default, PartialEq)]
 pub struct Settings {
     pub allow_only: Option<bool>,
+    /// The source and the flags of `testNamePattern`.
+    pub name_pattern: Option<(String, String)>,
 }
 
 /// Read the settings of the config `text` (the file at `path`), but not those that the command line
 /// has (`given`).
 pub fn read(text: &str, path: &Path, given: impl Fn(&str) -> bool) -> Result<Settings, String> {
-    if !["allowOnly"].iter().any(|key| text.contains(key)) {
+    if !["allowOnly", "testNamePattern"]
+        .iter()
+        .any(|key| text.contains(key))
+    {
         return Ok(Settings::default());
     }
     let allocator = Allocator::default();
@@ -39,6 +44,9 @@ pub fn read(text: &str, path: &Path, given: impl Fn(&str) -> bool) -> Result<Set
     let mut settings = Settings::default();
     if !given("allowOnly") {
         settings.allow_only = reader.allow_only()?;
+    }
+    if !given("testNamePattern") {
+        settings.name_pattern = reader.name_pattern()?;
     }
     Ok(settings)
 }
@@ -97,6 +105,34 @@ impl<'a> Reader<'_, 'a> {
         let known = truth(value, self.text).map(Some);
         known.ok_or_else(|| unread(Gap::unfollowed(Node::Value(value))))
     }
+
+    fn name_pattern(&self) -> Result<Option<(String, String)>, String> {
+        let unread = |gap| self.unread(gap, "testNamePattern", "--testNamePattern");
+        let Some(value) = self.value("testNamePattern").map_err(unread)? else {
+            return Ok(None);
+        };
+        let known = pattern(value).ok_or_else(|| unread(Gap::unfollowed(Node::Value(value))));
+        known.map(|it| Some(it).filter(|(source, _)| !source.is_empty()))
+    }
+}
+
+/// Why `source` is not a regular expression.
+pub fn pattern_error(source: &str) -> Option<String> {
+    let allocator = Allocator::default();
+    let options = oxc_regular_expression::Options::default();
+    let parser = oxc_regular_expression::LiteralParser::new(&allocator, source, None, options);
+    let error = parser.parse().err()?;
+    Some(format!("invalid testNamePattern `{source}`: {error}"))
+}
+
+/// The source and flags of a regular expression literal, or of a string that Vitest makes one of.
+fn pattern(value: &Expression) -> Option<(String, String)> {
+    if let Expression::RegExpLiteral(it) = value {
+        let source = it.regex.pattern.text.to_string();
+        // (one name after another is tested with it: `g` would go on from the last match)
+        return Some((source, it.regex.flags.to_string().replace('g', "")));
+    }
+    string_value(value).map(|source| (source, String::new()))
 }
 
 /// The truth of a scalar literal, `undefined`, `process.env.NAME`, `!` before one of these, and

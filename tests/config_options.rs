@@ -154,3 +154,72 @@ fn sequence_concurrent_of_the_config_runs_the_tests_together() {
         assert_eq!(outcome(&p, mode, &[], &[]).1, expected, "{mode}");
     }
 }
+
+const NAMES: &str = "import { it } from 'vitest'
+it('apple', () => {})
+it('Pear', () => {})
+";
+
+#[test]
+fn the_name_pattern_of_the_config_selects_tests_unless_the_flag_does() {
+    let config = "export default { test: { testNamePattern: /pear/gi } }\n";
+    let p = project("pattern", config, &[("a.test.ts", NAMES)]);
+    for mode in MODES {
+        let all = outcome(&p, mode, &[], &[]);
+        let expected = "a.test.ts: apple=skipped, Pear=passed";
+        assert_eq!(all, (0, vec![expected.into()]), "{mode}");
+        let all = outcome(&p, mode, &["-t", "a"], &[]);
+        let expected = "a.test.ts: apple=passed, Pear=passed";
+        assert_eq!(all, (0, vec![expected.into()]), "{mode}");
+    }
+    // each file has the pattern of its project, also in an isolate that ran the other one
+    let files = [("one.test.ts", NAMES), ("two.test.ts", NAMES)];
+    let p = project(
+        "pattern-projects",
+        &two_projects("testNamePattern: 'apple'"),
+        &files,
+    );
+    let expected = [
+        "one.test.ts: apple=passed, Pear=skipped",
+        "two.test.ts: apple=passed, Pear=passed",
+    ];
+    for mode in VITE_MODES {
+        for env in [&[][..], &[("TURBO_REUSE_ISOLATE", "1")]] {
+            let all = outcome(&p, mode, &["--jobs", "1"], env);
+            assert_eq!(all.1, expected, "{mode} {env:?}");
+        }
+    }
+}
+
+const STICKY: &str = "import { describe, it } from 'vitest'
+it('apple', () => {})
+it('Pear', () => {})
+describe('grp', () => { it('apple pie', () => {}) })
+it('apple tart', () => {})
+";
+
+#[test]
+fn a_sticky_name_pattern_goes_on_from_its_last_match() {
+    let config = "export default { test: { testNamePattern: /apple/y } }\n";
+    let p = project("name-sticky", config, &[("a.test.ts", STICKY)]);
+    let expected =
+        "a.test.ts: apple=passed, Pear=skipped, grp apple pie=skipped, apple tart=passed";
+    for mode in MODES {
+        assert_eq!(outcome(&p, mode, &[], &[]).1, [expected], "{mode}");
+    }
+}
+
+#[test]
+fn an_invalid_name_pattern_stops_the_run() {
+    let files = [("a.test.ts", STICKY)];
+    let config = "export default { test: { testNamePattern: '(' } }\n";
+    let p = project("name-invalid", config, &files);
+    let plain = project("name-invalid-flag", "export default {}\n", &files);
+    for mode in MODES {
+        for (p, flags) in [(&p, &[][..]), (&plain, &["-t", "("]), (&plain, &["-t=("])] {
+            let run = run(p, mode, flags, &[]);
+            assert_eq!(run.code, Some(1), "{mode} {flags:?} {}", run.all());
+            assert!(!run.all().contains("numTotalTests"), "{mode} {flags:?}");
+        }
+    }
+}

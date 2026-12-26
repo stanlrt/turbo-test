@@ -291,7 +291,7 @@ pub fn parse_args<I: IntoIterator<Item = String>>(argv: I, default_jobs: usize) 
             // name matches the regex (vitest semantics: unanchored, case-sensitive). Plumbed to
             // the runtime via env → `globalThis.__TT_NAME_PATTERN` (see runner bootstrap).
             "-t" | "--testNamePattern" => {
-                push_optional_env(&mut o.env, "TURBO_TEST_NAME_PATTERN", value());
+                push_optional_env(&mut o.env, NAME_ENV, value());
             }
             // `--tagsFilter <expr>` (also `--tags-filter`, repeatable: every expression must
             // match) — run only the tests whose tags satisfy it. Plumbed via env →
@@ -371,6 +371,9 @@ pub fn parse_args<I: IntoIterator<Item = String>>(argv: I, default_jobs: usize) 
 
 /// Env var carrying vitest's `strictTags` (`0` = tags the config does not define are allowed).
 pub(crate) const STRICT_TAGS_ENV: &str = "TURBO_TEST_STRICT_TAGS";
+/// `--testNamePattern` or `test.testNamePattern`, and the flags of the latter.
+pub(crate) const NAME_ENV: &str = "TURBO_TEST_NAME_PATTERN";
+pub(crate) const NAME_FLAGS_ENV: &str = "TURBO_TEST_NAME_PATTERN_FLAGS";
 /// Env var carrying the config's tag definitions (a JSON array).
 pub(crate) const TAGS_ENV: &str = "TURBO_TEST_TAGS";
 /// Env var saying why a tag that is not in `TAGS_ENV` may be defined or allowed.
@@ -2620,7 +2623,6 @@ fn execute_project(
         files,
         &mut res,
         global_dependencies,
-        opts,
         vite_failed || teardown_failed,
     );
     drop(globals);
@@ -2756,7 +2758,6 @@ fn record_run_dependencies(
     files: &[PathBuf],
     results: &mut [FileResult],
     global: Option<crate::run_history::Fingerprints>,
-    opts: &Options,
     graph_failed: bool,
 ) {
     if let Some(global) = global {
@@ -2768,13 +2769,15 @@ fn record_run_dependencies(
             }
         }
     }
-    // a name pattern or a tags filter (from the flag, or the config's `tagsFilter`) selects a
+    // a name pattern or a tags filter (from the flag, or the config) selects a
     // subset of each file, so the run is not a full record of it
-    let partial = opts
-        .env
+    let partial = [NAME_ENV, TAGS_FILTER_ENV]
         .iter()
-        .any(|(key, _)| *key == "TURBO_TEST_NAME_PATTERN")
-        || std::env::var_os(TAGS_FILTER_ENV).is_some();
+        .any(|name| std::env::var_os(name).is_some())
+        || crate::resolved_config::active().is_some_and(|resolved| {
+            let mut projects = resolved.projects.iter();
+            projects.any(|project| project.raw["testNamePattern"].is_object())
+        });
     crate::run_history::record(root, files, results, partial, graph_failed);
 }
 

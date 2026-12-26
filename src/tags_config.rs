@@ -278,7 +278,7 @@ fn strings(node: Node) -> Option<Vec<String>> {
 }
 
 /// The value of a string literal, or of a template literal without substitutions.
-fn string_value(expr: &Expression) -> Option<String> {
+pub(crate) fn string_value(expr: &Expression) -> Option<String> {
     match expr.get_inner_expression() {
         Expression::StringLiteral(s) => Some(s.value.to_string()),
         Expression::TemplateLiteral(t) if t.expressions.is_empty() => t

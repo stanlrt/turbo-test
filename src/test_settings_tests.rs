@@ -62,3 +62,42 @@ fn a_setting_that_cannot_be_read_stops_the_run_unless_the_flag_is_given() {
     }
     assert!(settings("export default { allowOnly: ").is_err());
 }
+
+#[test]
+fn a_name_pattern_is_a_regular_expression_or_a_string() {
+    for (value, expected) in [
+        ("/a b$/gi", Some(("a b$", "i"))),
+        ("'x.y'", Some(("x.y", ""))),
+        ("''", None),
+        ("undefined", None),
+    ] {
+        let expected = expected.map(|(source, flags)| (source.to_string(), flags.to_string()));
+        let read = test(&format!("testNamePattern: {value}")).unwrap();
+        assert_eq!(read.name_pattern, expected, "{value}");
+    }
+    let error = test("testNamePattern: new RegExp(NAME)").unwrap_err();
+    assert!(
+        error.contains("cannot read test.testNamePattern"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_pattern_must_be_a_regular_expression() {
+    for valid in [
+        "a b",
+        "a/b",
+        "]",
+        "a{",
+        "(?<name>x)",
+        "\\d+ (one|two)$",
+        "(?i:a)",
+    ] {
+        assert_eq!(pattern_error(valid), None, "{valid}");
+    }
+    let error = pattern_error("(").unwrap();
+    assert!(
+        error.starts_with("invalid testNamePattern `(`: "),
+        "{error}"
+    );
+}

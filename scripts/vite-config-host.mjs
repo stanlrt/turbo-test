@@ -71,6 +71,9 @@ const serialiseTag = (tag) =>
     : tag;
 const serialiseTags = (tags) => (Array.isArray(tags) ? tags.map(serialiseTag) : tags);
 
+// (the runner tests one name after another with it: `g` would go on from the last match)
+const serialiseNamePattern = (pattern) => pattern && { source: pattern.source, flags: pattern.flags.replace("g", "") };
+
 // The variables of `.env` files and of the option `env`, as process.env holds them in a worker
 const FLAGS = ["DEV", "PROD", "SSR"];
 const serialiseEnv = (env) =>
@@ -123,6 +126,7 @@ function serialiseProject(project, files) {
     maxConcurrency: test.maxConcurrency,
     retry: test.retry,
     allowOnly: Boolean(test.allowOnly),
+    testNamePattern: serialiseNamePattern(worker.testNamePattern),
     tags: serialiseTags(test.tags),
     tagsFilter: test.tagsFilter,
     strictTags: test.strictTags,

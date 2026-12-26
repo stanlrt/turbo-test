@@ -2507,6 +2507,14 @@ fn runtime_config_for(start: &Path, env: Option<&str>) -> Option<String> {
 
 /// The options of a resolved project that decide how its tests run.
 fn push_test_settings(raw: &serde_json::Value, parts: &mut Vec<String>) {
+    let pattern = &raw["testNamePattern"];
+    if let (Some(source), Some(flags)) = (pattern["source"].as_str(), pattern["flags"].as_str()) {
+        parts.push(format!(
+            "testNamePattern: new RegExp({}, {})",
+            json_string(source),
+            json_string(flags)
+        ));
+    }
     if raw["sequence"]["concurrent"] == true {
         parts.push("sequenceConcurrent: true".into());
     }
@@ -14621,6 +14629,14 @@ fn install_runtime_flags(scope: &mut v8::PinScope) {
     if let Ok(pat) = std::env::var("TURBO_TEST_NAME_PATTERN") {
         let js = format!("globalThis.__TT_NAME_PATTERN={};", json_string(&pat));
         compile_and_run(scope, &js);
+        // (those of a regular expression in the config)
+        if let Ok(flags) = std::env::var(crate::cli::NAME_FLAGS_ENV) {
+            let js = format!(
+                "globalThis.__TT_NAME_PATTERN_FLAGS={};",
+                json_string(&flags)
+            );
+            compile_and_run(scope, &js);
+        }
     }
 }
 

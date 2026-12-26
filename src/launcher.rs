@@ -2681,6 +2681,14 @@ fn plan_files(
             outcome: Err(1),
         };
     }
+    let pattern = named_value(&forward, &["-t", "--testNamePattern"]);
+    if let Some(error) = pattern.and_then(|it| crate::test_settings::pattern_error(&it)) {
+        return Plan {
+            env,
+            messages: vec![format!("turbo-test: {error}")],
+            outcome: Err(1),
+        };
+    }
     let resolved = crate::resolved_config::active();
     let discovered = if let Some(resolved) = resolved {
         push_opts_env(&opts, proc_cwd, &mut env);
@@ -3646,15 +3654,16 @@ fn push_config_literals(
 ) -> Result<(), String> {
     push_ts_jest_mapper(cwd, forced, env)?;
     push_tags_env(cwd, forced, forward, env)
-        .and_then(|()| push_test_settings(cwd, forced, forward))
+        .and_then(|()| push_test_settings(cwd, forced, forward, env))
         .map_err(|error| format!("turbo-test: {error}"))
 }
 
-/// The settings of a Vitest config that must not be lost, as the flags that set them.
+/// The settings of a Vitest config that must not be lost, as the flags or variables that set them.
 fn push_test_settings(
     cwd: &Path,
     forced: Option<&Path>,
     forward: &mut Vec<String>,
+    env: &mut Vec<(&'static str, String)>,
 ) -> Result<(), String> {
     let config = find_config(cwd, forced);
     let source = config
@@ -3666,7 +3675,7 @@ fn push_test_settings(
     };
     let given = |key: &str| {
         let mut flags = forward.iter().filter_map(|flag| flag.split('=').next());
-        flags.any(|flag| matches!((key, flag), ("allowOnly", "--allowOnly" | "--no-allowOnly")))
+        flags.any(|flag| setting_flags(key).contains(&flag))
     };
     let settings = crate::test_settings::read(&config.text, path, given)?;
     let allow_only = settings.allow_only.map(|allow| match allow {
@@ -3674,7 +3683,20 @@ fn push_test_settings(
         false => "--no-allowOnly",
     });
     forward.extend(allow_only.map(String::from));
+    if let Some((source, flags)) = settings.name_pattern {
+        crate::test_settings::pattern_error(&source).map_or(Ok(()), Err)?;
+        env.push((crate::cli::NAME_ENV, source));
+        env.push((crate::cli::NAME_FLAGS_ENV, flags));
+    }
     Ok(())
+}
+
+/// The flags that replace a setting of the config.
+fn setting_flags(key: &str) -> &'static [&'static str] {
+    match key {
+        "allowOnly" => &["--allowOnly", "--no-allowOnly"],
+        _ => &["-t", "--testNamePattern"],
+    }
 }
 
 /// Vitest's test tags from the config: `test.tags` (the definitions), `test.tagsFilter` and

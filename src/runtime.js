@@ -984,6 +984,8 @@ globalThis.__ttApplyConfig = (cfg) => {
   if (typeof zeroDelayTimers === 'boolean') __ttZeroDelay = zeroDelayTimers;
   if (fakeTimers && typeof fakeTimers === 'object') __ttConfig.fakeTimers = Object.assign(__ttConfigDefaults().fakeTimers, fakeTimers);
   Object.assign(__ttConfig, rest);
+  // the pattern of the project of this file, not of the one before
+  __tt._np = undefined;
 };
 // jest setupFiles pre-framework phase (turbo-test#344): temporarily hide test globals so
 // typeof expect === 'undefined' during setupFiles, matching Jest's two-phase lifecycle.
@@ -10735,7 +10737,9 @@ function __compileTagsFilter() {
   return (tags) => matchers.every((matches) => matches(tags));
 }
 // whether the tags filter leaves out test `t` (the name pattern's twin; a left-out test is skipped)
-const __testFiltered = (t, fullName) => (__tt.namePattern && !__tt.namePattern.test(fullName)) || __tagsFilteredOut(t);
+// (once for each test, in their order, as vitest: a sticky pattern goes on from its last match)
+const __nameMatches = (t, fullName) => (t.nameMatches ??= !__tt.namePattern || fullName.match(__tt.namePattern) !== null);
+const __testFiltered = (t, fullName) => !__nameMatches(t, fullName) || __tagsFilteredOut(t);
 const __tagsFilteredOut = (t) => { const filter = __tt.tagsFilter; return !!filter && !filter(t.tags); };
 
 // A describe's options object (`describe(name, { repeats }, fn)`) is merged over its enclosing
@@ -11583,7 +11587,7 @@ function __runnable(suite, chain) {
 // filtered by -t or the tags filter
 function __testRunnable(t, inner) {
   if (t.skip || t.todo || t.notOnly || __tagsFilteredOut(t)) return false;
-  return !(__tt.namePattern && !__tt.namePattern.test(__testFilterName(inner.slice(1).map((s) => s.name).concat(t.name))));
+  return __nameMatches(t, __testFilterName(inner.slice(1).map((s) => s.name).concat(t.name)));
 }
 
 // runSuite: a describe without tasks (failing, or a describe.todo / .skip one) is a TAP task of
@@ -12317,8 +12321,7 @@ globalThis.__tt = {
   get namePattern() {
     if (this._np !== undefined) return this._np;
     const src = globalThis.__TT_NAME_PATTERN;
-    this._np = src ? (() => { try { return new RegExp(src); } catch { return null; } })() : null;
-    return this._np;
+    return this._np = src ? new RegExp(src, globalThis.__TT_NAME_PATTERN_FLAGS) : __ttConfig.testNamePattern ?? null;
   },
   async run() {
     const compatTask = __ttSnapshotCompatTask();
