@@ -71,6 +71,7 @@ fn a_config_that_is_no_literal_can_have_any_setting() {
         "export default {",
         "module.exports = { test: {} }\nmodule.exports.test.include = ['a']",
         "exports.default = { test: {} }",
+        "module.exports = { __esModule: true, default: { test: {} } }",
         "export default { plugins: [{ name: 'a', config() {} }], test: {} }",
         "const own = () => ({ name: 'a', config: hook })\nexport default { plugins: [own()], test: {} }",
         "export default { plugins: [{ name: 'a', configResolved(config) {} }], test: {} }",

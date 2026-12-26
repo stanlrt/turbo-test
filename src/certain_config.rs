@@ -174,6 +174,8 @@ impl<'a> Reader<'_, 'a> {
             match named(option) {
                 Some(("test", it)) => self.test(&it.value, found),
                 Some(("root", it)) => found.push(("root".into(), it.span)),
+                // (Vite takes it for the config of a compiled module)
+                Some(("default", it)) => found.push((String::new(), it.span)),
                 Some(_) => {}
                 None => found.push((String::new(), option.span())),
             }
