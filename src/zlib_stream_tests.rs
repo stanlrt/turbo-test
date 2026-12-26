@@ -141,6 +141,9 @@ fn gunzip_joins_members_and_ignores_padding() {
     assert_eq!(run(UNZIP, &padded, 2).unwrap(), b"padded");
     let mut junk = gzip_member(b"padded");
     junk.push(1);
+    // one byte can still become a header
+    assert_eq!(run(GUNZIP, &junk, 64), Err(ZlibError::Truncated));
+    junk.push(1);
     let header = Err(ZlibError::Data("incorrect header check"));
     assert_eq!(run(GUNZIP, &junk, 64), header);
 }
@@ -182,7 +185,7 @@ fn malformed_input_is_a_data_error_with_zlibs_message() {
 
 /// Feeds `chunks` through a handle of `mode` opened with `rejectGarbageAfterEnd`, then finishes.
 fn run_rejecting(mode: u32, chunks: &[Vec<u8>]) -> Result<Vec<u8>> {
-    let id = open(mode, 6, &[(REJECT_GARBAGE_AFTER_END, 1)]).unwrap();
+    let id = open(mode, 6, &[(REJECT_GARBAGE_AFTER_END, ONE_MEMBER)]).unwrap();
     let mut out = Vec::new();
     for chunk in chunks {
         out.extend(write(id, chunk, NO_FLUSH)?);
@@ -217,9 +220,46 @@ fn reject_garbage_after_end_applies_to_every_decoder() {
     assert_eq!(run_rejecting(GUNZIP, &[member.clone(), vec![0, 0]]), junk);
     assert_eq!(run_rejecting(GUNZIP, &[member, b"junk".to_vec()]), junk);
     let raw = run(DEFLATERAW, b"hi", 8).unwrap();
-    let id = open(INFLATERAW, 6, &[(REJECT_GARBAGE_AFTER_END, 1)]).unwrap();
+    let id = open(INFLATERAW, 6, &[(REJECT_GARBAGE_AFTER_END, ONE_MEMBER)]).unwrap();
     let with_junk = [raw, b"junk".to_vec()].concat();
     assert_eq!(write(id, &with_junk, FINISH), junk);
+}
+
+#[test]
+fn many_members_are_read_up_to_a_zero_byte() {
+    let member = gzip_member(b"hi");
+    let run = |input: &[u8]| {
+        let id = open(GUNZIP, 6, &[(REJECT_GARBAGE_AFTER_END, MANY_MEMBERS)]).unwrap();
+        write(id, input, FINISH)
+    };
+    let two = [&member[..], &member[..]].concat();
+    assert_eq!(run(&two).unwrap(), b"hihi");
+    assert_eq!(
+        run(&[&two[..], &[0]].concat()),
+        Err(ZlibError::TrailingJunk)
+    );
+    assert_eq!(run(&[&two[..], b"x"].concat()), Err(ZlibError::Truncated));
+    let header = Err(ZlibError::Data("incorrect header check"));
+    assert_eq!(run(&[&two[..], b"xx"].concat()), header);
+}
+
+#[test]
+fn a_stream_gives_its_data_before_the_junk() {
+    let brotli = {
+        let id = open(crate::brotli_stream::BROTLI_ENCODE, 6, &[]).unwrap();
+        write(id, b"hi", FINISH).unwrap()
+    };
+    let deflated = run(DEFLATE, b"hi", 8).unwrap();
+    for (mode, packed) in [
+        (INFLATE, deflated),
+        (GUNZIP, gzip_member(b"hi")),
+        (crate::brotli_stream::BROTLI_DECODE, brotli),
+    ] {
+        let id = open(mode, 6, &[(REJECT_GARBAGE_AFTER_END, ONE_MEMBER)]).unwrap();
+        let input = [packed, vec![0]].concat();
+        assert_eq!(write_part(id, input, NO_FLUSH, 64).unwrap(), b"hi");
+        assert_eq!(read_part(id, 64), Err(ZlibError::TrailingJunk), "{mode}");
+    }
 }
 
 #[test]

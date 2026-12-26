@@ -162,8 +162,8 @@ default readers, writers and controllers, `CountQueuingStrategy`, `ByteLengthQue
 (`gzip`, `deflate`, `deflate-raw`). A strategy's `size()` sets the desired size of readable and
 writable streams. The compression streams wrap the streaming zlib classes; a DOM environment
 activates the Node backend when one is first constructed. `DecompressionStream` rejects bytes
-after the end of a stream, a second gzip member too, through the zlib `rejectGarbageAfterEnd`
-option, and reports a failed codec as Node 22 does. Not supported:
+after the end of a stream through the zlib `rejectGarbageAfterEnd` option, and reports a failed
+codec as Node does. Not supported:
 `ReadableStreamBYOBReader`, `ReadableStreamBYOBRequest` and `ReadableByteStreamController`,
 because `ReadableStream` has no `type: 'bytes'` source or BYOB reader.
 
@@ -171,7 +171,9 @@ Zlib buffer helpers and streams exchange real compressed bytes with Node. The zl
 `windowBits`, `memLevel`, `strategy`, `level`, `dictionary`, `flush` and `finishFlush` with Node's
 checks. The compressed bytes are not those of Node: most sizes are within a few percent, but level
 1 output is larger than Node's, up to twice as large for repetitive text. Brotli and
-Zstd take `flush` and `finishFlush` too. See
+Zstd take `flush` and `finishFlush` too. With `rejectGarbageAfterEnd` a byte after the end of the
+data is an error; from `--node-features 24` on a second gzip member is one too, the sync helpers take
+the option, and a value that is no boolean is refused. See
 `src/node_zlib.js` for accepted options and `tests/data/buffer-085/brotli-streams.cjs` for stream
 controls.
 

@@ -59,6 +59,8 @@ fn zlib_options_match_node_and_exchange_bytes_with_it() {
             "json",
             "--testTimeout",
             "30000",
+            "--node-features",
+            "24",
         ],
         &[("ZLIB_OPTIONS_OUT", written)],
     );
