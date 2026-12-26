@@ -106,7 +106,12 @@ test('oracle JSON stays parseable during concurrent project config activity', { 
     let stdout = '', stderr = '', edits = 0;
     child.stdout.on('data', value => { stdout += value; });
     child.stderr.on('data', value => { stderr += value; });
-    timer = setInterval(() => fs.writeFileSync(path.join(directory, 'tsconfig.json'), JSON.stringify({ extends: './tsconfig.base.json', compilerOptions: { isolatedModules: true, target: edits++ % 2 ? 'ES2021' : 'ES2022' } })), 40);
+    const config = path.join(directory, 'tsconfig.json');
+    // (replaced in one step: Vite must not read a file that is still empty)
+    timer = setInterval(() => {
+      fs.writeFileSync(`${config}.new`, JSON.stringify({ extends: './tsconfig.base.json', compilerOptions: { isolatedModules: true, target: edits++ % 2 ? 'ES2021' : 'ES2022' } }));
+      fs.renameSync(`${config}.new`, config);
+    }, 40);
     const exit = await new Promise((resolve, reject) => { child.once('close', resolve); child.once('error', reject); });
     assert.equal(exit, 0, stderr);
     const report = JSON.parse(stdout);
