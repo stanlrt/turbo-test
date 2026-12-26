@@ -94,6 +94,14 @@ All notable changes to `@miaskiewicz/turbo-test`. Format based on
   Vite resolves the config, `sequence.concurrent` and `snapshotSerializers`. Each of `test.projects` has its
   own there. An `allowOnly` or `testNamePattern` that cannot be read from a config that is only parsed stops the run.
 - A name pattern that is not a regular expression stops the run. Before, every test ran.
+- More options of the config that were ignored: `repeats`, `sequence.hooks`, `sequence.shuffle` with its seed, which
+  the run prints, `resolveSnapshotPath`, `includeSource`, and, in a config that is only parsed, `env` and `dir`.
+  One that cannot be read from a parsed config stops the run.
+- `coverage.enabled: true` in a config turns coverage on and checks its thresholds. A threshold that this runner cannot
+  check stops the run, and `--no-coverage` turns coverage off.
+  With `TURBO_VITE_MODULES=1` thresholds stop the run, since nothing measures coverage there.
+- With `typecheck.enabled` the run says at its end which files it does not check. The `include` of `typecheck` is
+  no longer taken for the one of the tests.
 - Test tags follow Vitest: a test has one mode (only, then skip, then todo) of the merged options of its describes,
   its tags and its own, which also reach `test.extend` tests, `it.fails` and `it.todo`. `meta` is inherited and in the
   JSON report. A file with an undefined `@module-tag` is not imported. Tags are read from `test` of the exported config

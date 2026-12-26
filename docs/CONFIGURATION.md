@@ -194,6 +194,13 @@ These options of `test` decide which tests run and how. The command line wins ov
 | --- | --- | --- |
 | `allowOnly` | a literal, `process.env.NAME`, `!` before one of these, and `a ? b : c` of them | stops the run; pass `--allowOnly` or `--no-allowOnly` |
 | `testNamePattern` | a regular expression literal or a string | stops the run; pass `--testNamePattern` |
+| `repeats` | a number | stops the run |
+| `sequence.hooks` | `'stack'`, `'list'` or `'parallel'` | stops the run |
+| `sequence.shuffle` | as `allowOnly`, or `{ tests }` | stops the run |
+| `sequence.seed` | a number | another seed is taken, as without the option |
+| `resolveSnapshotPath` | never: it is a function | stops the run |
+| `env` | an object of literals | stops the run |
+| `dir`, `includeSource` | a string; a list of strings | stops the run |
 | `retry` | a number, or `{ count }` | is left out |
 | `globals` | `false` hides the globals, unless `--globals` is passed | is left out: the globals are there, as without the option |
 
@@ -201,6 +208,22 @@ As with the tags, an option that the config file does not name is not seen, and 
 only in another module, or that a plugin sets. Neither is one of a project in `test.projects`.
 
 A `testNamePattern` that is not a regular expression stops the run, in the config and on the command line.
+
+Where no flag replaces a value that cannot be read, set `TURBO_VITE_MODULES=1`: Vite then runs the config.
+
+A run with `sequence.shuffle` prints its seed. The order of the tests is that of Vitest for the same seed. The
+order of the files is not changed (`shuffle: { files: true }`): they run on several threads.
+
+`typecheck.enabled` checks nothing here. The files that Vitest would check are not run as tests, and the run names
+them at its end; `vitest run --typecheck.only` checks them.
+
+`coverage.enabled: true` turns on the [coverage of this runner](CLI.md#coverage), with the thresholds, `include`,
+`exclude`, reporters and folder of the config; `--no-coverage` turns it off. With `include`, files that no test
+loads count too, as in Vitest. A threshold that the runner cannot check (for a file pattern, a negative number, or
+an object as `perFile`) stops the run, and so does `provider: 'custom'`. The run says at its end which reporters it
+does not write. With `TURBO_VITE_MODULES=1` nothing measures coverage: thresholds stop the run, and without them the
+run says so at its end. A `coverage` block without `enabled: true` turns nothing on.
+
 A `retry` with a `delay` or a `condition` stops the run: this runner has neither. With
 `TURBO_VITE_HOST=1` and `TURBO_VITE_MODULES=1` every value is known, and each of `test.projects` has its own.
 A project with a config file of its own keeps the globals.

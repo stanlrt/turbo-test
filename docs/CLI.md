@@ -20,6 +20,7 @@ for supported names, environment options and errors.
 
 ```bash
 npx turbo-test --coverage                       # line+func+branch+stmt → coverage/lcov.info, coverage-summary.json + a summary
+npx turbo-test --no-coverage                    # off, also when the config has coverage.enabled: true
 npx turbo-test --coverage-dir build/cov         # custom output dir (implies --coverage)
 
 # gate CI on thresholds (non-zero exit when unmet); --coverage-per-file applies them to each file
