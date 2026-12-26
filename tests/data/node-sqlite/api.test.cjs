@@ -441,3 +441,20 @@ test('the smallest integer, empty buffers and null characters', () => {
   assert.equal(select.get('a\0b').v, 'a\0b');
   assert.deepEqual(Object.keys(select.run(1)), ['changes', 'lastInsertRowid']);
 });
+
+test('a call without new and one for another object are refused', () => {
+  const illegal = { name: 'TypeError', message: 'Illegal invocation' };
+  const db = orchard();
+  const statement = db.prepare('SELECT 1 AS v');
+  const iterator = statement.iterate();
+  assert.throws(() => DatabaseSync(':memory:'), { name: 'TypeError', code: 'ERR_CONSTRUCT_CALL_REQUIRED', message: 'Cannot call constructor without `new`' });
+  for (const Class of [statement.constructor, Session]) assert.throws(() => Class(), { name: 'Error', code: 'ERR_ILLEGAL_CONSTRUCTOR' });
+  for (const other of [undefined, 1, {}, statement]) assert.throws(() => db.exec.call(other, 'SELECT 1'), illegal);
+  for (const other of [null, {}, db]) {
+    assert.throws(() => statement.get.call(other), illegal);
+    assert.throws(() => iterator.next.call(other), illegal);
+  }
+  class Own extends DatabaseSync { ask() { return this.prepare('SELECT 7 AS v').get().v; } }
+  assert.equal(new Own(':memory:').ask(), 7);
+  assert.ok(db instanceof DatabaseSync && db.constructor === DatabaseSync);
+});

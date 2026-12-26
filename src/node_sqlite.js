@@ -209,13 +209,27 @@ const __sqlite = (() => {
     if (state.authorizing > 0) refuseAuthorizer();
     return state;
   }
-  // Node's have the length 0, whatever they take.
-  function showMethod(prototype, key) {
-    Object.defineProperty(prototype[key], 'length', { value: 0 });
-    if (key !== 'constructor') Object.defineProperty(prototype, key, { enumerable: true });
+  // A method as Node's are: enumerable, of the length 0 whatever it takes, and for its own objects.
+  function showMethod(prototype, key, owns) {
+    const method = prototype[key];
+    const { [key]: value } = {
+      [key](...args) {
+        if (!isObject(this) || !owns(this)) throw new TypeError('Illegal invocation');
+        return Reflect.apply(method, this, args);
+      },
+    };
+    Object.defineProperty(value, 'length', { value: 0 });
+    Object.defineProperty(prototype, key, { value, enumerable: true });
   }
-  function showMethods(...classes) {
-    for (const { prototype } of classes) Reflect.ownKeys(prototype).forEach((key) => showMethod(prototype, key));
+  const refuseCall = () => fail('Error', 'ERR_ILLEGAL_CONSTRUCTOR', 'Illegal constructor');
+  // The class with such methods; `refuse` answers a call without `new`.
+  function shown(Class, refuse = refuseCall) {
+    const { prototype, owns } = Class;
+    delete Class.owns;
+    Object.defineProperty(Class, 'length', { value: 0 });
+    for (const key of Reflect.ownKeys(prototype)) if (key !== 'constructor') showMethod(prototype, key, owns);
+    prototype.constructor = new Proxy(Class, { apply: refuse });
+    return prototype.constructor;
   }
   // The objects of a class share the functions: V8 would keep a hidden class for each object.
   function defineGetters(object, getters) {
@@ -306,6 +320,7 @@ const __sqlite = (() => {
     #id;
     #state;
     #flags;
+    static owns(value) { return #id in value; }
 
     constructor(token, state, sql, flags, tagged = false) {
       if (token !== CONSTRUCT) fail('Error', 'ERR_ILLEGAL_CONSTRUCTOR', 'Illegal constructor');
@@ -401,6 +416,7 @@ const __sqlite = (() => {
     #call;
     #flags;
     #finished = false;
+    static owns(value) { return #call in value; }
 
     constructor(token, call, flags) {
       super();
@@ -434,6 +450,7 @@ const __sqlite = (() => {
   class Session {
     #id;
     #database;
+    static owns(value) { return #id in value; }
 
     constructor(token, database, options) {
       if (token !== CONSTRUCT) fail('Error', 'ERR_ILLEGAL_CONSTRUCTOR', 'Illegal constructor');
@@ -471,6 +488,7 @@ const __sqlite = (() => {
     #database;
     #capacity;
     #statements = new Map();
+    static owns(value) { return #capacity in value; }
 
     constructor(token, database, capacity) {
       if (token !== CONSTRUCT) fail('Error', 'ERR_ILLEGAL_CONSTRUCTOR', 'Illegal constructor');
@@ -548,6 +566,7 @@ const __sqlite = (() => {
     limits() { return states.get(this).limitsObject ??= limitsOf(this); },
   };
   class DatabaseSync {
+    static owns(value) { return states.has(value); }
     constructor(path, options) {
       const location = locationOf(path);
       const settings = readOptions(arguments.length > 1, options);
@@ -654,7 +673,13 @@ const __sqlite = (() => {
       try { this.close(); } catch { /* it stays as it is */ }
     }
   }
-  showMethods(StatementSync, StatementSyncIterator, Session, SQLTagStore, DatabaseSync);
+  shown(StatementSyncIterator);
+  shown(SQLTagStore);
+  const classes = {
+    DatabaseSync: shown(DatabaseSync, () => fail('TypeError', 'ERR_CONSTRUCT_CALL_REQUIRED', 'Cannot call constructor without `new`')),
+    StatementSync: shown(StatementSync),
+    Session: shown(Session),
+  };
 
   const BACKUP_NAMES = { source: 'main', target: 'main' };
   function backupRate(rate) {
@@ -718,7 +743,7 @@ const __sqlite = (() => {
     SQLITE_IGNORE: 2,
   };
   ACTIONS.forEach((action, code) => { constants[`SQLITE_${action}`] = code; });
-  return { DatabaseSync, StatementSync, Session, constants, backup };
+  return { ...classes, constants, backup };
 })();
 // What `require('node:sqlite')` returns: Node prints its ExperimentalWarning on each load,
 // here once per file (a file's loads share one `__loop.gen`).
