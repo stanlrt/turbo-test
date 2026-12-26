@@ -10764,9 +10764,10 @@ function __withChain(target, mode) {
   });
 }
 // the options a suite's tests and nested suites inherit: the enclosing suite's (the root's:
-// `sequence.concurrent`, host → __TT_SEQUENCE_CONCURRENT), then its own, with vitest's
+// `sequence.concurrent`, host → __TT_SEQUENCE_CONCURRENT or its project's config), then its own, with vitest's
 // createSuite precedence of concurrent / sequential
-const __parentOpts = (s) => s.opts || (globalThis.__TT_SEQUENCE_CONCURRENT ? { concurrent: true } : {});
+const __runsConcurrently = () => !!(globalThis.__TT_SEQUENCE_CONCURRENT || __ttConfig.sequenceConcurrent);
+const __parentOpts = (s) => s.opts || (__runsConcurrently() ? { concurrent: true } : {});
 // Suite is concurrent per own/chain/sequential=false; dual for __suiteSelfSeq.
 function __suiteSelfCon(own, chain) { return !!own.concurrent || chain === 'concurrent' || own.sequential === false; }
 function __suiteSelfSeq(own, chain) { return !!own.sequential || chain === 'sequential' || own.concurrent === false; }
@@ -10847,7 +10848,7 @@ let __inEach = false;
 // its own / its suite's `concurrent`, else not `sequential` under `sequence.concurrent`
 function __testConcurrent(o, chain) {
   if (chain) return chain === 'concurrent';
-  return o.concurrent != null ? !!o.concurrent : !o.sequential && !!globalThis.__TT_SEQUENCE_CONCURRENT;
+  return o.concurrent != null ? !!o.concurrent : !o.sequential && __runsConcurrently();
 }
 // a test that has to run (`only`) without a function fails, as vitest's; Jest's passes
 const __noTestFn = () => {

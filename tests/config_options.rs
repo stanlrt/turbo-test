@@ -122,3 +122,35 @@ fn an_allow_only_that_cannot_be_read_stops_the_run() {
     assert_eq!(outcome(&p, "TURBO_PLAIN", &["--allowOnly"], &[]).0, 0);
     assert_eq!(outcome(&p, "TURBO_VITE_MODULES", &[], &[]).0, 1);
 }
+
+/// Both tests pass only if they run at the same time.
+const TOGETHER: &str = "import { it } from 'vitest'
+let open
+const met = new Promise((resolve) => { open = resolve })
+it('a', { timeout: 500 }, () => met)
+it('b', () => { open() })
+";
+
+#[test]
+fn sequence_concurrent_of_the_config_runs_the_tests_together() {
+    let options = "sequence: { concurrent: true }";
+    let config = format!("export default {{ test: {{ {options} }} }}\n");
+    let p = project("concurrent", &config, &[("a.test.ts", TOGETHER)]);
+    for mode in MODES {
+        let all = outcome(&p, mode, &[], &[]);
+        assert_eq!(
+            all,
+            (0, vec!["a.test.ts: a=passed, b=passed".into()]),
+            "{mode}"
+        );
+    }
+    let files = [("one.test.ts", TOGETHER), ("two.test.ts", TOGETHER)];
+    let p = project("concurrent-projects", &two_projects(options), &files);
+    let expected = [
+        "one.test.ts: a=passed, b=passed",
+        "two.test.ts: a=failed, b=passed",
+    ];
+    for mode in VITE_MODES {
+        assert_eq!(outcome(&p, mode, &[], &[]).1, expected, "{mode}");
+    }
+}

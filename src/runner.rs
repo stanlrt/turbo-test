@@ -2505,6 +2505,13 @@ fn runtime_config_for(start: &Path, env: Option<&str>) -> Option<String> {
     discovered_runtime_config(start, env)
 }
 
+/// The options of a resolved project that decide how its tests run.
+fn push_test_settings(raw: &serde_json::Value, parts: &mut Vec<String>) {
+    if raw["sequence"]["concurrent"] == true {
+        parts.push("sequenceConcurrent: true".into());
+    }
+}
+
 /// The runtime literal of a resolved project: the same fields [`runtime_config_literal_with`]
 /// reads from config text, taken from the values Vitest resolved.
 fn resolved_runtime_config_literal(project: &crate::resolved_config::Project) -> String {
@@ -2535,6 +2542,7 @@ fn resolved_runtime_config_literal(project: &crate::resolved_config::Project) ->
             parts.push(format!("{key}: {value}"));
         }
     }
+    push_test_settings(raw, &mut parts);
     // Vitest runs on Node's timers: a zero delay is clamped like any other unless the run asks
     // for zero-delay scheduling explicitly.
     let env = std::env::var("TURBO_ZERO_DELAY_TIMERS").ok();
