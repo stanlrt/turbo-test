@@ -3849,11 +3849,20 @@ fn push_resolved_coverage(
     env: &mut Vec<(&'static str, String)>,
 ) -> Result<(), String> {
     let coverage = &resolved.coverage;
-    if coverage["enabled"] != true || no_coverage(forward, env) {
+    let given = |flags: &[&str]| {
+        let mut forward = forward.iter();
+        forward.any(|flag| flags.iter().any(|it| flag.starts_with(it)))
+    };
+    let is_on = coverage["enabled"] == true || given(&["--coverage"]);
+    if !is_on || no_coverage(forward, env) {
         return Ok(());
     }
     if crate::vite_modules::enabled() {
-        return crate::coverage_config::unmeasured(coverage).map(|note| push_note(env, note));
+        let has_minimum = given(&["--coverage-threshold"]);
+        let note = crate::coverage_config::unmeasured(coverage, has_minimum)?;
+        forward.push("--no-coverage".into());
+        push_note(env, note);
+        return Ok(());
     }
     push_coverage(coverage, &resolved.root, forward, env)
 }

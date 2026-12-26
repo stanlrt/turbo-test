@@ -850,6 +850,24 @@ fn coverage_that_the_config_does_not_turn_on_changes_nothing() {
 }
 
 #[test]
+fn the_flag_coverage_checks_the_thresholds_of_the_config() {
+    for (name, enabled) in [("flag", ""), ("flag-off", "enabled: false,")] {
+        let options = "include: ['src/half.ts'], thresholds: { functions: 60 }";
+        let p = coverage_project(name, &format!("{enabled} {options}"));
+        for mode in COVERAGE_MODES {
+            let run = run(&p, mode, &["--coverage"], &[]);
+            assert_eq!(run.code, Some(1), "{mode} {name} {}", run.all());
+            let unmet = "functions 50.00% < 60%";
+            assert!(run.all().contains(unmet), "{mode} {name} {}", run.all());
+        }
+        let stopped = run(&p, "TURBO_VITE_MODULES", &["--coverage"], &[]);
+        assert_eq!(stopped.code, Some(1), "{}", stopped.all());
+        let message = "does not measure coverage with TURBO_VITE_MODULES=1";
+        assert!(stopped.all().contains(message), "{}", stopped.all());
+    }
+}
+
+#[test]
 fn coverage_that_cannot_be_checked_stops_the_run() {
     for (name, options, message) in [
         (
@@ -893,11 +911,11 @@ fn thresholds_stop_a_run_that_does_not_measure_coverage() {
     let stopped = run(&p, mode, &[], &[]);
     assert_eq!(stopped.code, Some(1), "{}", stopped.all());
     let message =
-        "does not measure coverage with TURBO_VITE_MODULES=1, and test.coverage.thresholds";
+        "does not measure coverage with TURBO_VITE_MODULES=1, and the coverage thresholds";
     assert!(stopped.all().contains(message), "{}", stopped.all());
     assert_eq!(outcome(&p, mode, &["--no-coverage"], &[]).0, 0);
     let p = coverage_project("modules-report", "enabled: true");
     let run = run(&p, mode, &[], &[]);
     assert_eq!(run.code, Some(0), "{}", run.all());
-    assert!(run.all().contains("test.coverage.enabled has no effect"));
+    assert!(run.all().contains("coverage is off"));
 }

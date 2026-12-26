@@ -52,13 +52,13 @@ pub fn flags(coverage: &Value, root: &Path, given: impl Fn(&str) -> bool) -> Res
 }
 
 /// What a run that cannot measure coverage does with a config that turns it on: thresholds stop it,
-/// and without them it only says so.
-pub fn unmeasured(coverage: &Value) -> Result<String, String> {
+/// and without them it only says so. `has_minimum`: the command line has thresholds.
+pub fn unmeasured(coverage: &Value, has_minimum: bool) -> Result<String, String> {
     let without = "this runner does not measure coverage with TURBO_VITE_MODULES=1";
     let mut thresholds = coverage["thresholds"].as_object().into_iter().flatten();
-    match thresholds.any(|(_, value)| is_set(value)) {
-        true => Err(format!("{without}, and test.coverage.thresholds needs it. Pass --no-coverage, set TURBO_VITE_HOST=1 instead, or run the coverage with Vitest")),
-        false => Ok(note(&format!("test.coverage.enabled has no effect: {without}"))),
+    match has_minimum || thresholds.any(|(_, value)| is_set(value)) {
+        true => Err(format!("{without}, and the coverage thresholds need it. Pass --no-coverage, set TURBO_VITE_HOST=1 instead, or run the coverage with Vitest")),
+        false => Ok(note(&format!("coverage is off: {without}"))),
     }
 }
 
