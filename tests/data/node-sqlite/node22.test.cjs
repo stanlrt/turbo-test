@@ -33,3 +33,18 @@ test('the iterators of a statement step it together, and begin again', () => {
   first.return();
   assert.deepEqual([next(first), next(second)], [undefined, 1]);
 });
+
+test('values as Node 22 reads and binds them', () => {
+  const db = memory();
+  const text = db.prepare("SELECT 'a' || char(0) || 'b' AS v");
+  assert.equal(text.get().v, 'a');
+  assert.equal(db.prepare('SELECT hex(?) AS v').get('a\0b').v, '610062', 'it is bound whole');
+  db.function('shown', String);
+  assert.equal(db.prepare("SELECT shown('a' || char(0) || 'b') AS v").get().v, 'a');
+  assert.equal(db.prepare('SELECT shown(-9223372036854775808) AS v').get().v, '-9223372036854776000');
+  assert.equal(db.prepare('SELECT -9223372036854775808 AS v').get().v, -(2 ** 63));
+  const bytes = new Uint8Array(2);
+  structuredClone(bytes.buffer, { transfer: [bytes.buffer] });
+  assert.equal(db.prepare('SELECT ? AS v').get(bytes).v, null);
+  assert.deepEqual(Object.keys(db.prepare('SELECT 1').run()), ['lastInsertRowid', 'changes']);
+});

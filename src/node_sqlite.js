@@ -42,14 +42,25 @@ const __sqlite = (() => {
   const argumentType = (message) => fail('TypeError', 'ERR_INVALID_ARG_TYPE', message);
 
   // ---- JavaScript values to the engine's cells, and back ----
+  const EMPTY_BLOB = { blob: '' };
   function blobCell(buffer, offset, length) {
     return { blob: __bufferBase64String(new Uint8Array(buffer, offset, length)) };
   }
   const isBuffer = (value) => value instanceof ArrayBuffer || value instanceof SharedArrayBuffer;
+  // Node 24 binds an empty one as NULL.
+  function bufferCell(value) {
+    if (value.byteLength > 0) return blobCell(value, 0, value.byteLength);
+    return nodeAtLeast(26) ? EMPTY_BLOB : null;
+  }
+  // Nothing can be read of a detached buffer, not even an offset. Node 22 binds it as NULL.
+  function viewCell(view) {
+    if (view.buffer.detached) return nodeAtLeast(24) ? EMPTY_BLOB : null;
+    return blobCell(view.buffer, view.byteOffset, view.byteLength);
+  }
   function encodeObject(value) {
     if (value === null) return null;
-    if (ArrayBuffer.isView(value)) return blobCell(value.buffer, value.byteOffset, value.byteLength);
-    if (nodeAtLeast(24) && isBuffer(value)) return blobCell(value, 0, value.byteLength);
+    if (ArrayBuffer.isView(value)) return viewCell(value);
+    if (nodeAtLeast(24) && isBuffer(value)) return bufferCell(value);
     return UNBINDABLE;
   }
   const ENCODERS = {
@@ -265,11 +276,18 @@ const __sqlite = (() => {
     };
   }
 
+  // Node 26 refuses the row id that a number does not hold exactly; before, it is rounded.
+  function rowNumber(text) {
+    const number = Number(text);
+    if (Number.isSafeInteger(number) || !nodeAtLeast(26)) return number;
+    return fail('RangeError', 'ERR_OUT_OF_RANGE', `Value is too large to be represented as a JavaScript number: ${text}`);
+  }
   // What each way to run a statement makes of the engine's reply.
   const RESULTS = {
     run({ changes, rowid }, { readBigInts }) {
-      const counter = readBigInts ? BigInt : Number;
-      return { changes: counter(changes), lastInsertRowid: counter(rowid) };
+      const counter = readBigInts ? BigInt : rowNumber;
+      const lastInsertRowid = counter(rowid);
+      return nodeAtLeast(24) ? { changes: counter(changes), lastInsertRowid } : { lastInsertRowid, changes: counter(changes) };
     },
     get({ columns, rows }, { returnArrays }) {
       return rows.length ? shapeRow(columns, rows[0], returnArrays) : undefined;

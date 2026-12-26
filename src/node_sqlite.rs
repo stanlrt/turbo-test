@@ -34,7 +34,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 /// 2^53 - 1: the largest integer a JavaScript number holds exactly.
-pub const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
+const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 
 /// An id that no table gives.
 const NO_STATEMENT: u32 = 0;
@@ -631,14 +631,27 @@ pub fn out_of_range(value: i64) -> Fault {
     )
 }
 
+/// Whether an integer can be a JavaScript number. Before Node 26 the smallest one is rounded.
+pub fn is_number(value: i64) -> bool {
+    value.unsigned_abs() <= MAX_SAFE_INTEGER || (value == i64::MIN && !node_at_least(26))
+}
+
 fn integer_cell(value: i64, big_ints: bool) -> Result<Json, Fault> {
     if big_ints {
         return Ok(json!({"int": value.to_string()}));
     }
-    if value.unsigned_abs() > MAX_SAFE_INTEGER {
+    if !is_number(value) {
         return Err(out_of_range(value));
     }
     Ok(json!(value))
+}
+
+/// The text that JavaScript gets: Node 22 reads it up to a null character.
+pub fn readable(text: &[u8]) -> &[u8] {
+    let end = text
+        .iter()
+        .position(|byte| *byte == 0 && !node_at_least(24));
+    &text[..end.unwrap_or(text.len())]
 }
 
 fn real_cell(value: f64) -> Json {
@@ -654,7 +667,7 @@ pub fn cell(value: ValueRef<'_>, big_ints: bool) -> Result<Json, Fault> {
         ValueRef::Null => Ok(Json::Null),
         ValueRef::Integer(integer) => integer_cell(integer, big_ints),
         ValueRef::Real(real) => Ok(real_cell(real)),
-        ValueRef::Text(bytes) => Ok(json!(String::from_utf8_lossy(bytes))),
+        ValueRef::Text(bytes) => Ok(json!(String::from_utf8_lossy(readable(bytes)))),
         ValueRef::Blob(bytes) => Ok(bytes_cell(bytes)),
     }
 }

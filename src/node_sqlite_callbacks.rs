@@ -7,7 +7,7 @@
 //! request returns (`enter`). A termination takes the same way.
 
 use crate::node_sqlite::{
-    c_text, copied, flag, out_of_range, text, Database, Fault, Request, MAX_SAFE_INTEGER,
+    c_text, copied, flag, is_number, out_of_range, readable, text, Database, Fault, Request,
 };
 use crate::node_sqlite_statement::bytes_at;
 use rusqlite::ffi;
@@ -153,7 +153,7 @@ fn integer<'s>(
     if big_ints {
         return Some(v8::BigInt::new_from_i64(scope, value).into());
     }
-    if value.unsigned_abs() > MAX_SAFE_INTEGER {
+    if !is_number(value) {
         throw(scope, &out_of_range(value))?;
     }
     Some(v8::Number::new(scope, value as f64).into())
@@ -177,7 +177,7 @@ pub unsafe fn to_js<'s>(
         ffi::SQLITE_FLOAT => Some(v8::Number::new(scope, ffi::sqlite3_value_double(value)).into()),
         ffi::SQLITE_TEXT => {
             let start = ffi::sqlite3_value_text(value);
-            let text = bytes_at(start, ffi::sqlite3_value_bytes(value));
+            let text = readable(bytes_at(start, ffi::sqlite3_value_bytes(value)));
             let kind = v8::NewStringType::Normal;
             match v8::String::new_from_utf8(scope, text, kind) {
                 Some(text) => Some(text.into()),

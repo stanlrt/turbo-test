@@ -80,6 +80,8 @@ All notable changes to `@miaskiewicz/turbo-test`. Format based on
 
 ### Fixed
 
+- `node:sqlite` reads and binds by the version of Node: -2^63 is rounded before 26, text ends at a null character in 22, and
+  empty and detached buffers are NULL or an empty blob. `run()` gives its two numbers in the order of the version.
 - `node:sqlite`: without `--node-features 24`, a statement that runs while its iterator is open restarts the iterator, as in
   Node 22. The iterator failed as in Node 24.
 - `node:sqlite`: `prepare()` accepts SQL without a statement as Node 22 does, unless `--node-features` is 24 or 26: what

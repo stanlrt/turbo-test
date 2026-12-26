@@ -426,3 +426,18 @@ test('SQL without a statement is refused', () => {
     assert.throws(() => orchard().prepare(sql), { name: 'TypeError', code: 'ERR_INVALID_ARG_VALUE', message: 'The SQL query contains no statements.' });
   }
 });
+
+test('the smallest integer, empty buffers and null characters', () => {
+  const db = orchard();
+  const select = db.prepare('SELECT ? AS v');
+  if (globalThis.it || process.version.startsWith('v24.')) { // Node 26 does otherwise
+    assert.equal(select.get(-(2n ** 63n)).v, -(2 ** 63));
+    assert.equal(select.get(new ArrayBuffer(0)).v, null);
+  }
+  assert.deepEqual(select.get(new Uint8Array(0)).v, new Uint8Array(0));
+  const bytes = new DataView(new ArrayBuffer(2));
+  structuredClone(bytes.buffer, { transfer: [bytes.buffer] });
+  assert.deepEqual(select.get(bytes).v, new Uint8Array(0));
+  assert.equal(select.get('a\0b').v, 'a\0b');
+  assert.deepEqual(Object.keys(select.run(1)), ['changes', 'lastInsertRowid']);
+});
