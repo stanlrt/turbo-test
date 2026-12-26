@@ -2526,22 +2526,22 @@ pub(crate) fn names_jobs(raw: &[String]) -> bool {
 /// start, would see it.
 pub(crate) static MODE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
-/// A `retry` that would do something else than in Vitest.
-fn check_resolved_retry(
+/// The `retry` of a project that would do something else than in Vitest: `delay` or `condition`.
+fn unlike_vitest(
     resolved: &crate::resolved_config::Resolved,
     forward: &[String],
-) -> Result<(), String> {
-    let mut retries = resolved
+) -> Option<&'static str> {
+    let retries = resolved
         .projects
         .iter()
         .map(|project| &project.raw["retry"]);
-    let more = |retry: &serde_json::Value| {
-        retry["condition"] == true || retry["delay"].as_f64().is_some_and(|delay| delay > 0.0)
-    };
-    match !has_flag(forward, "--retry") && retries.any(more) {
-        true => Err(crate::test_settings::RETRY_OPTIONS.to_string()),
-        false => Ok(()),
+    let mut retries = retries.filter(|_| !has_flag(forward, "--retry"));
+    if retries.clone().any(|retry| retry["condition"] == true) {
+        return Some("condition");
     }
+    let is_later =
+        |retry: &serde_json::Value| retry["delay"].as_f64().is_some_and(|delay| delay > 0.0);
+    retries.any(is_later).then_some("delay")
 }
 
 /// The regular expression of an alias of the project. Vite's own client aliases (`/@vite/env`,
@@ -2858,22 +2858,25 @@ fn apply_resolved(
 }
 
 /// What this runner cannot do stops a run that asked for Vite's config. Another one goes on, as it
-/// does with a config that it parses, and says at its end what differs.
+/// does with a config that it parses, unless a failure could be missed, and says at its end what differs.
 fn check_resolved(
     resolved: &crate::resolved_config::Resolved,
     files: &[PathBuf],
     forward: &[String],
     env: &mut Vec<(&'static str, String)>,
 ) -> Result<(), String> {
-    let retry = check_resolved_retry(resolved, forward);
     if !resolved.is_automatic {
         check_resolved_environments(resolved, files)?;
-        return retry;
     }
-    if let Err(note) = retry {
-        push_note(env, format!("turbo-test: warning: {note}"));
+    let retry = crate::test_settings::RETRY_OPTIONS;
+    match unlike_vitest(resolved, forward) {
+        Some("delay") if resolved.is_automatic => {
+            push_note(env, format!("turbo-test: warning: {retry}"));
+            Ok(())
+        }
+        Some(_) => Err(retry.to_string()),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 /// The options of this runner that a config can have, and `includeTaskLocation`.

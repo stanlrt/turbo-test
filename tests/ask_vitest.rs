@@ -445,3 +445,21 @@ test('slow', async () => { await new Promise((done) => setTimeout(done, 400)) })
     );
     assert_eq!(passed(&run), ["x", "x"], "{}", run.all());
 }
+
+#[test]
+fn a_retry_that_could_hide_a_failure_stops_the_run() {
+    let config = |retry: &str| format!("export default () => ({{ test: {{ retry: {retry} }} }})\n");
+    let p = project(
+        "retry",
+        &config("{ count: 1, condition: /x/ }"),
+        &[("a.test.ts", PASSES)],
+    );
+    let stopped = run(&p, &[], &[]);
+    assert_eq!(stopped.code, Some(1), "{}", stopped.all());
+    let message = "no delay and no condition for test.retry";
+    assert!(stopped.all().contains(message), "{}", stopped.all());
+    p.file("vitest.config.ts", &config("{ count: 1, delay: 5 }"));
+    let told = run(&p, &[], &[]);
+    assert_eq!(told.code, Some(0), "{}", told.all());
+    assert!(told.all().contains(message), "{}", told.all());
+}
