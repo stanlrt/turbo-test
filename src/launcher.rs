@@ -2490,6 +2490,24 @@ fn resolved_shared_number(
     Ok(values.into_iter().next())
 }
 
+/// A `retry` that would do something else than in Vitest.
+fn check_resolved_retry(
+    resolved: &crate::resolved_config::Resolved,
+    forward: &[String],
+) -> Result<(), String> {
+    let mut retries = resolved
+        .projects
+        .iter()
+        .map(|project| &project.raw["retry"]);
+    let more = |retry: &serde_json::Value| {
+        retry["condition"] == true || retry["delay"].as_f64().is_some_and(|delay| delay > 0.0)
+    };
+    match !has_flag(forward, "--retry") && retries.any(more) {
+        true => Err(crate::test_settings::RETRY_OPTIONS.to_string()),
+        false => Ok(()),
+    }
+}
+
 /// Plan env and runner flags from a resolved configuration (no static config reading).
 fn resolved_config_env(
     resolved: &crate::resolved_config::Resolved,
@@ -2699,6 +2717,7 @@ fn plan_files(
             })
             .and_then(|tags| push_tags(tags, &forward, &mut env))
             .and_then(|()| check_resolved_environments(resolved, &files))
+            .and_then(|()| check_resolved_retry(resolved, &forward))
         {
             messages.push(format!("turbo-test: {error}"));
             return Plan {
@@ -3683,6 +3702,9 @@ fn push_test_settings(
         false => "--no-allowOnly",
     });
     forward.extend(allow_only.map(String::from));
+    if let Some(retry) = settings.retry {
+        forward.extend(["--retry".to_string(), retry.to_string()]);
+    }
     if let Some((source, flags)) = settings.name_pattern {
         crate::test_settings::pattern_error(&source).map_or(Ok(()), Err)?;
         env.push((crate::cli::NAME_ENV, source));
@@ -3695,6 +3717,7 @@ fn push_test_settings(
 fn setting_flags(key: &str) -> &'static [&'static str] {
     match key {
         "allowOnly" => &["--allowOnly", "--no-allowOnly"],
+        "retry" => &["--retry"],
         _ => &["-t", "--testNamePattern"],
     }
 }

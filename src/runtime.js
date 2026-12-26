@@ -11679,12 +11679,13 @@ function __failAsJestHook(t, chain, summary, label, hookFailed) {
   __addRecord(summary, __testRecord(t, chain, 'failed', { message: msg, failure_messages: [__failureMessage(e)], errors: [__errorInfo(e)] }));
   return true;
 }
-// retry: per-test `{ retry }` (0 too) wins; else the global default (--retry → __TT_DEFAULT_RETRY).
+// retry: per-test `{ retry }` (0 too) wins; else the global default (--retry → __TT_DEFAULT_RETRY), else
+// the `retry` of the project's config.
 function __testRetry(t) {
   if (typeof t.retry === 'number') return Math.max(t.retry, 0);
   // jest.retryTimes(n) sets a per-file override; cleared in __ttResetForNextFile.
   if (typeof globalThis.__TT_JEST_RETRY === 'number' && globalThis.__TT_JEST_RETRY > 0) return globalThis.__TT_JEST_RETRY;
-  return Number(globalThis.__TT_DEFAULT_RETRY) > 0 ? Number(globalThis.__TT_DEFAULT_RETRY) : 0;
+  return Math.max(Number(globalThis.__TT_DEFAULT_RETRY ?? __ttConfig.retry) || 0, 0);
 }
 // Reset per-test snapshot + assertion-count state (snapshot counter is keyed by test name,
 // so distinct multi-snapshot tests don't collide; assertion enforcement resets each attempt).

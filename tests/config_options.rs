@@ -223,3 +223,48 @@ fn an_invalid_name_pattern_stops_the_run() {
         }
     }
 }
+
+const SECOND: &str = "import { expect, it } from 'vitest'
+let runs = 0
+it('a', () => { expect(++runs).toBe(2) })
+let own = 0
+it('own', { retry: 0 }, () => { expect(++own).toBe(1) })
+";
+
+#[test]
+fn the_retry_of_the_config_holds_unless_the_flag_or_the_test_has_one() {
+    let passes = "a=passed, own=passed";
+    for retry in ["1", "{ count: 1 }"] {
+        let config = format!("export default {{ test: {{ retry: {retry} }} }}\n");
+        let p = project("retry", &config, &[("a.test.ts", SECOND)]);
+        for mode in MODES {
+            let all = outcome(&p, mode, &[], &[]);
+            assert_eq!(all, (0, vec![format!("a.test.ts: {passes}")]), "{mode}");
+            assert_eq!(outcome(&p, mode, &["--retry", "0"], &[]).0, 1, "{mode}");
+        }
+    }
+    let files = [("one.test.ts", SECOND), ("two.test.ts", SECOND)];
+    let p = project("retry-projects", &two_projects("retry: 1"), &files);
+    let expected = [
+        format!("one.test.ts: {passes}"),
+        "two.test.ts: a=failed, own=passed".to_string(),
+    ];
+    for mode in VITE_MODES {
+        assert_eq!(outcome(&p, mode, &[], &[]).1, expected, "{mode}");
+    }
+}
+
+#[test]
+fn a_retry_with_a_delay_or_a_condition_stops_the_run() {
+    for (name, more) in [("delay", "delay: 5"), ("condition", "condition: /x/")] {
+        let config = format!("export default {{ test: {{ retry: {{ count: 1, {more} }} }} }}\n");
+        let p = project(&format!("retry-{name}"), &config, &[("a.test.ts", SECOND)]);
+        for mode in VITE_MODES {
+            let stopped = run(&p, mode, &[], &[]);
+            assert_eq!(stopped.code, Some(1), "{mode}: {}", stopped.all());
+            let message = "no delay and no condition for test.retry";
+            assert!(stopped.all().contains(message), "{}", stopped.all());
+            assert_eq!(outcome(&p, mode, &["--retry", "1"], &[]).0, 0, "{mode}");
+        }
+    }
+}

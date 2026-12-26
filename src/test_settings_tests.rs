@@ -101,3 +101,23 @@ fn a_pattern_must_be_a_regular_expression() {
         "{error}"
     );
 }
+
+#[test]
+fn a_retry_is_a_count() {
+    for (value, expected) in [
+        ("2", Some(2)),
+        ("{ count: 3 }", Some(3)),
+        ("0", Some(0)),
+        ("process.env.CI ? 2 : 0", None),
+        ("retries", None),
+        ("undefined", None),
+    ] {
+        assert_eq!(
+            test(&format!("retry: {value}")).unwrap().retry,
+            expected,
+            "{value}"
+        );
+    }
+    let error = test("retry: { count: 2, delay: 50 }").unwrap_err();
+    assert_eq!(error, RETRY_OPTIONS);
+}

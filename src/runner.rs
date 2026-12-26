@@ -2507,6 +2507,10 @@ fn runtime_config_for(start: &Path, env: Option<&str>) -> Option<String> {
 
 /// The options of a resolved project that decide how its tests run.
 fn push_test_settings(raw: &serde_json::Value, parts: &mut Vec<String>) {
+    let retry = &raw["retry"];
+    if let Some(count) = retry.as_u64().or(retry["count"].as_u64()) {
+        parts.push(format!("retry: {count}"));
+    }
     let pattern = &raw["testNamePattern"];
     if let (Some(source), Some(flags)) = (pattern["source"].as_str(), pattern["flags"].as_str()) {
         parts.push(format!(

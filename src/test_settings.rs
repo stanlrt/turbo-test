@@ -10,17 +10,20 @@ use oxc_semantic::SemanticBuilder;
 use oxc_span::{GetSpan, SourceType};
 use std::path::Path;
 
+pub const RETRY_OPTIONS: &str = "this runner has no delay and no condition for test.retry, only a count. Pass --retry on the command line instead";
+
 #[derive(Debug, Default, PartialEq)]
 pub struct Settings {
     pub allow_only: Option<bool>,
     /// The source and the flags of `testNamePattern`.
     pub name_pattern: Option<(String, String)>,
+    pub retry: Option<u64>,
 }
 
 /// Read the settings of the config `text` (the file at `path`), but not those that the command line
 /// has (`given`).
 pub fn read(text: &str, path: &Path, given: impl Fn(&str) -> bool) -> Result<Settings, String> {
-    if !["allowOnly", "testNamePattern"]
+    if !["allowOnly", "testNamePattern", "retry"]
         .iter()
         .any(|key| text.contains(key))
     {
@@ -47,6 +50,9 @@ pub fn read(text: &str, path: &Path, given: impl Fn(&str) -> bool) -> Result<Set
     }
     if !given("testNamePattern") {
         settings.name_pattern = reader.name_pattern()?;
+    }
+    if !given("retry") {
+        settings.retry = reader.retry()?;
     }
     Ok(settings)
 }
@@ -113,6 +119,24 @@ impl<'a> Reader<'_, 'a> {
         };
         let known = pattern(value).ok_or_else(|| unread(Gap::unfollowed(Node::Value(value))));
         known.map(|it| Some(it).filter(|(source, _)| !source.is_empty()))
+    }
+
+    /// A count that is not a literal is left out: without it a test fails that could pass.
+    fn retry(&self) -> Result<Option<u64>, String> {
+        let Ok(Some(value)) = self.value("retry") else {
+            return Ok(None);
+        };
+        let Some(retry) = literal_json(value) else {
+            return Ok(None);
+        };
+        let others = retry
+            .as_object()
+            .is_some_and(|it| it.keys().any(|key| key != "count"));
+        if others {
+            return Err(RETRY_OPTIONS.to_string());
+        }
+        let count = retry.as_f64().or(retry["count"].as_f64());
+        Ok(count.map(|count| count.max(0.0) as u64))
     }
 }
 
