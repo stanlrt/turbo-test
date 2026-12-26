@@ -29,12 +29,15 @@ function __asyncChildEnsurePoll() {
   return true;
 }
 globalThis.__ttAsyncProcessPreparePoll = __asyncChildEnsurePoll;
-function __asyncChildDrainEvents() {
-  const events = __asyncChildNative('poll');
+function __asyncChildDispatch(events) {
   for (const event of events) {
     const child = __asyncChildren.get(event.id);
     if (child) __hostCallback(() => child._dispatch(event));
   }
+}
+function __asyncChildDrainEvents() {
+  const events = __asyncChildNative('poll');
+  __asyncChildDispatch(events);
   return events.length > 0;
 }
 function __asyncChildPoll() {
@@ -63,6 +66,16 @@ function __asyncChildWrite(child, name, args, callback) {
   try { return Boolean(__asyncChildNative(name, { id: child._id, serial, ...args })); }
   catch (error) { __asyncChildLater(() => __asyncChildComplete(child, serial, error)); return false; }
 }
+function __asyncChildEnd(child, callback) {
+  const serial = ++__asyncChildSerial;
+  child._callbacks.set(serial, { kind: 'end', callback: __asyncChildCapture(callback) });
+  // (nothing is left to end when the stream was destroyed meanwhile)
+  __sendsSoon(() => { if (child._callbacks.has(serial)) __asyncChildDispatch(__asyncChildSendEnd(child, serial)); });
+}
+function __asyncChildSendEnd(child, serial) {
+  try { return __asyncChildNative('end', { id: child._id, serial }); }
+  catch (error) { __asyncChildComplete(child, serial, error); return []; }
+}
 function __asyncChildComplete(child, serial, error) {
   const entry = child._callbacks.get(serial);
   if (!entry) return;
@@ -82,7 +95,7 @@ function __asyncChildReadable(child, fd) {
 function __asyncChildWritable(child) {
   return new __Writable({
     write(chunk, encoding, callback) { __asyncChildWrite(child, 'write', { data: Buffer.from(chunk).toString('base64') }, callback); },
-    final(callback) { __asyncChildWrite(child, 'end', {}, callback); },
+    final(callback) { __asyncChildEnd(child, callback); },
     destroy(error, callback) { __asyncChildControl(child, 'closeInput'); __asyncChildAbortInput(child, error); callback(error); },
   });
 }

@@ -173,7 +173,7 @@ class __TcpSocket extends __Duplex {
   _tcpFinish() {
     if (this.destroyed || this._tcpNativeClosed) return;
     if (this._tcpId === null) { this._tcpFinal(__streamError('ERR_SOCKET_CLOSED', 'TCP socket is not connected')); return; }
-    __tcpNative('end', { id: this._tcpId }); __tcpPreparePoll();
+    __sendsSoon(() => __tcpSendEnd(this));
   }
   _destroy(error, callback) {
     this.connecting = false; this.pending = false;
@@ -238,6 +238,11 @@ function __tcpEnd(socket) {
   // Native EOF must complete an empty readable side even when it never flowed.
   // Keep paused buffered bytes intact until the application consumes them.
   if (!socket.readableLength) socket.read(0);
+}
+function __tcpSendEnd(socket) {
+  if (socket._tcpId === null || socket._tcpNativeClosed) return;
+  for (const event of __tcpNative('end', { id: socket._tcpId })) __hostCallback(__tcpEvent, event);
+  __tcpPreparePoll();
 }
 function __tcpWritten(socket) {
   const pending = socket._tcpWrite; socket._tcpWrite = null;

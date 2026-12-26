@@ -310,8 +310,15 @@ impl Transport {
         Ok(Value::Null)
     }
     fn end(&mut self, args: &Value) -> Result<Value> {
-        self.connection(args)?.finishing = true;
-        Ok(Value::Null)
+        let id = number(args, "id")?;
+        let connection = self.connection(args)?;
+        connection.finishing = true;
+        let mut events = Vec::new();
+        if !connection.connecting && connection.output.is_empty() {
+            // a failure stays for the next poll, which tells it
+            let _ = connection.finish(id, &mut events);
+        }
+        Ok(events.into())
     }
     fn pause(&mut self, args: &Value) -> Result<Value> {
         let paused = flag(args, "enabled")?;

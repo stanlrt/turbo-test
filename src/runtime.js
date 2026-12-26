@@ -156,6 +156,9 @@ const __loop = {
   // ms the real-mode drive loop jumped its clock instead of sleeping: a duration is the real
   // time plus the jumps in it, what the code would take on Node (turbo-test#95)
   waited: 0,
+  toSend: [],      // what streams have to send off (__sendsSoon)
+  sentInRow: 0,    // how many times in a row that went before an immediate
+  sendAfter: 0,    // the immediates below this id go before what is ended now
   elapsed() { return __loop.realNow() + __loop.waited; },
 };
 // the real clock's origin (performance.timeOrigin): when the run started. The runtime is
@@ -190,7 +193,7 @@ function __schedule(cb, delay, interval, fake, immediate, clamped) {
     const due = __loop.now + Math.max(0, delay | 0);
     // `ord`: where the timer runs. A zero-delay timer (`clamped`) is due now but runs where Node's
     // 1 ms timer does, after the immediates and messages queued alongside it (turbo-test#237)
-    __loop.macro.push({ id, due, ord: clamped ? due + 1 : due, cb, interval, gen: __loop.gen });
+    __loop.macro.push({ id, due, ord: clamped ? due + 1 : due, cb, interval, gen: __loop.gen, immediate });
   }
   return id;
 }
@@ -326,6 +329,7 @@ function __processTicksAndRejections() {
   do { __loop.drainNextTicks(); globalThis.__ttRunMicrotasks(); } while (__loop.nextTicks.length);
 }
 function __hostCallback(fn, ...args) {
+  __loop.sendAfter = 0;
   __loop.callbackDepth++;
   try { return fn(...args); } finally {
     if (--__loop.callbackDepth === 0) __processTicksAndRejections();
@@ -340,7 +344,29 @@ function __fireInternalTimer(it) {
   __clearInternal(it.id);
   try { it.cb(); } catch (e) { __reportUncaught(e, it.cb); }
 }
+// The end of a stream goes out before the next immediate, as with libuv: that calls what is pending
+// before its check phase. What an immediate itself ends waits for those that were set before it ran.
+function __sendsSoon(send) { __loop.toSend.push({ send, after: __loop.sendAfter, gen: __loop.gen }); }
+// One end that makes the next one due does not hold up the immediates for more than 8 turns (libuv too).
+function __sendsBefore(next) {
+  if (!__loop.toSend.length) return [];
+  if (!next?.immediate) return __loop.toSend.splice(0);
+  if (__loop.sentInRow === 8) return [];
+  const due = __loop.toSend.filter(({ after }) => after <= next.id);
+  __loop.toSend = __loop.toSend.filter(({ after }) => after > next.id);
+  return due;
+}
+function __sendOff(next) {
+  const due = __sendsBefore(next);
+  __loop.sentInRow = due.length ? __loop.sentInRow + 1 : 0;
+  for (const { send, gen } of due) {
+    if (gen !== __loop.gen) continue;
+    try { send(); } catch (e) { __reportUncaught(e, send); }
+  }
+  return due.length > 0;
+}
 function __fireMacroTimer(m) {
+  __loop.sendAfter = m.immediate ? __loop.seq : 0;
   __loop.now = Math.max(__loop.now, m.due);
   if (m.interval == null) __clearTimer(m.id);
   else m.ord = m.due = __loop.now + m.interval;
@@ -358,6 +384,7 @@ __loop.stepMacro = function () {
   __loop.macro.sort(__byOrd);
   __loop.internal.sort((a, b) => a.due - b.due || a.id - b.id);
   const m = __loop.macro[0];
+  if (__sendOff(m)) return true;
   const it = __loop.internal[0];
   const pick = __stepMacroPick(m, it);
   if (!pick) return false;
