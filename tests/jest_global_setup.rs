@@ -589,10 +589,18 @@ fn selected_and_ancestor_jest_config_disable_injected_globals_in_nested_files() 
     }
 }
 
+/// (a config in another folder than the run: Vitest tells the root)
+fn link_vitest(p: &Project) {
+    std::fs::create_dir_all(p.dir.join("node_modules")).unwrap();
+    let vitest = common::repo_root().join("node_modules/vitest");
+    std::os::unix::fs::symlink(vitest, p.dir.join("node_modules/vitest")).unwrap();
+}
+
 #[test]
 fn explicit_vitest_config_keeps_its_setup_and_runtime_without_jest_hooks() {
     let p = Project::new("vitest-explicit-over-jest");
     p.with_esbuild();
+    link_vitest(&p);
     p.file("package.json", "{\"name\":\"explicit-vitest\"}");
     p.file(
         "jest.config.js",
@@ -607,7 +615,7 @@ fn explicit_vitest_config_keeps_its_setup_and_runtime_without_jest_hooks() {
         "export default { test: { setupFiles: ['./wrong-vitest.js'] } };",
     );
     p.file("wrong-vitest.js", "throw new Error('wrong Vitest setup');");
-    p.file("test/vitest.e2e.mjs", "export default { test: { environment: 'node', setupFiles: ['./selected.js'], clearMocks: true } };");
+    p.file("test/vitest.e2e.mjs", "export default { test: { environment: 'node', setupFiles: ['./test/selected.js'], clearMocks: true } };");
     p.file("test/selected.js", "globalThis.selectedSpy = vi.fn();");
     p.file("test/nested/selected.test.js", "test('first', () => { expect(typeof document).toBe('undefined'); selectedSpy(); }); test('second', () => expect(selectedSpy).toHaveBeenCalledTimes(0));");
     let run = turbo_test(
@@ -648,6 +656,7 @@ fn explicit_framework_config_controls_dependency_export_conditions() {
     ] {
         let p = Project::new("explicit-framework-conditions");
         p.with_esbuild();
+        link_vitest(&p);
         p.file("package.json", "{\"name\":\"explicit-conditions\"}");
         p.file(
             "jest.config.js",

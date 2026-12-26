@@ -181,7 +181,7 @@ fn an_unknown_plugin_keeps_explicit_conditions_in_a_dom_environment() {
 fn a_config_that_does_not_prove_its_plugins_keeps_the_browser_like_set() {
     for config in [
         "const plugins = [];\nexport default { plugins, test: { environment: 'jsdom' } };\n",
-        "import { mergeConfig } from 'vite';\nexport default mergeConfig({}, { test: { environment: 'jsdom' } });\n",
+        "const own = [];\nexport default { plugins: [...own], test: { environment: 'jsdom' } };\n",
     ] {
         run(config, LEGACY_BROWSER_SET);
     }

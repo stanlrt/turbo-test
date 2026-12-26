@@ -193,6 +193,9 @@ fn slash_led_string_find_alias_resolves() {
 #[test]
 fn forced_config_and_root() {
     let p = Project::new("launch-config");
+    // (a config in another folder: Vitest tells the root)
+    let modules = common::repo_root().join("node_modules");
+    std::os::unix::fs::symlink(modules, p.dir.join("node_modules")).unwrap();
     p.file(
         "vitest.config.ts",
         "export default { test: { include: ['none/**'] } }\n",
@@ -216,22 +219,20 @@ fn forced_config_and_root() {
             .unwrap()
             .ends_with("conf/x.check.test.ts"));
     }
-    // --root/--dir move discovery (and the config search) into a subdirectory
+    // --root moves discovery and the config search into a subdirectory, --dir only discovery (vitest)
     p.file(
         "pkg/vite.config.ts",
         "export default { test: { include: ['**/*.test.ts'] } }\n",
     );
     p.file("pkg/a.test.ts", PASS);
     p.file("pkg/sub/b.test.ts", PASS);
-    for args in [&["--root", "pkg"][..], &["--dir=pkg"]] {
-        let r = tt(&p, &[args, &["--reporter", "json"][..]].concat());
-        assert_eq!(
-            json_report(&r)["numTotalTestSuites"],
-            2,
-            "{args:?}: {}",
-            r.all()
-        );
-    }
+    let r = tt(&p, &["--root", "pkg", "--reporter", "json"]);
+    assert_eq!(json_report(&r)["numTotalTestSuites"], 2, "{}", r.all());
+    let none = tt(&p, &["--dir=pkg"]);
+    assert!(none.all().contains("include: none/**"), "{}", none.all());
+    p.file("vitest.config.ts", "export default {}\n");
+    let r = tt(&p, &["--dir=pkg", "--reporter", "json"]);
+    assert_eq!(json_report(&r)["numTotalTestSuites"], 2, "{}", r.all());
 }
 
 fn git(dir: &Path, args: &[&str]) {
