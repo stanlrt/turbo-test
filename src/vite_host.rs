@@ -58,16 +58,18 @@ pub struct Given<'a> {
     pub config: Option<&'a Path>,
     pub mode: Option<&'a str>,
     pub dir: Option<&'a Path>,
+    /// `--root`; without it the `root` of the config applies.
+    pub root: Option<&'a Path>,
 }
 
-/// Resolve the config for `root` (and an explicit `--config` or `--mode`), write it under `out_dir` and
+/// Resolve the config for a run in `folder` (and an explicit `--config` or `--mode`), write it under `out_dir` and
 /// return its path. Any host failure is an error: there is no static fallback.
-pub fn resolve(root: &Path, given: Given, out_dir: &Path) -> Result<PathBuf, String> {
+pub fn resolve(folder: &Path, given: Given, out_dir: &Path) -> Result<PathBuf, String> {
     std::fs::create_dir_all(out_dir)
         .map_err(|e| format!("cannot create {}: {e}", out_dir.display()))?;
     *HOST_OUT_DIR.lock().unwrap_or_else(|e| e.into_inner()) = Some(out_dir.to_path_buf());
     let script = write_host(out_dir)?;
-    let (held, config) = hold_host(root, given, &script)?;
+    let (held, config) = hold_host(folder, given, &script)?;
     *HELD.lock().unwrap_or_else(|e| e.into_inner()) = Some(held);
     let resolved = out_dir.join("resolved-config.json");
     crate::resolved_config::parse(&config)?;
@@ -77,11 +79,11 @@ pub fn resolve(root: &Path, given: Given, out_dir: &Path) -> Result<PathBuf, Str
 }
 
 /// `--clearCache`: remove the project's caches of transformed modules.
-pub fn clear_cache(root: &Path, given: Given, out_dir: &Path) -> Result<(), String> {
+pub fn clear_cache(folder: &Path, given: Given, out_dir: &Path) -> Result<(), String> {
     std::fs::create_dir_all(out_dir)
         .map_err(|e| format!("cannot create {}: {e}", out_dir.display()))?;
     let script = write_host(out_dir)?;
-    let mut command = host_command(root, given, &script, "--clear");
+    let mut command = host_command(folder, given, &script, "--clear");
     let output = command.stderr(Stdio::inherit()).output();
     let _ = std::fs::remove_dir_all(out_dir);
     let output = output.map_err(|e| format!("cannot start the Vite host ({}): {e}", node()))?;
@@ -113,8 +115,8 @@ fn clear_failure(stdout: &str) -> Option<String> {
 static HELD: Mutex<Option<Service>> = Mutex::new(None);
 
 /// Start the host with `--hold`; what the config and `globalSetup` print to stderr is shown.
-fn hold_host(root: &Path, given: Given, script: &Path) -> Result<(Service, String), String> {
-    let mut command = host_command(root, given, script, "--hold");
+fn hold_host(folder: &Path, given: Given, script: &Path) -> Result<(Service, String), String> {
+    let mut command = host_command(folder, given, script, "--hold");
     let mut service = start_host(&mut command)?;
     if let Ok(config) = read_protocol_line(&mut service.replies) {
         return Ok((service, config));
@@ -126,9 +128,13 @@ fn hold_host(root: &Path, given: Given, script: &Path) -> Result<(Service, Strin
     Err(format!("the Vite config host failed ({status})"))
 }
 
-fn host_command(root: &Path, given: Given, script: &Path, task: &str) -> Command {
+fn host_command(folder: &Path, given: Given, script: &Path, task: &str) -> Command {
     let mut command = Command::new(node());
-    command.arg(script).arg(root).arg(task).current_dir(root);
+    command
+        .arg(script)
+        .arg(folder)
+        .arg(task)
+        .current_dir(folder);
     if let Some(config) = given.config {
         command.arg("--config").arg(config);
     }
@@ -137,6 +143,9 @@ fn host_command(root: &Path, given: Given, script: &Path, task: &str) -> Command
     }
     if let Some(dir) = given.dir {
         command.arg("--dir").arg(dir);
+    }
+    if let Some(root) = given.root {
+        command.arg("--root").arg(root);
     }
     command
 }
@@ -299,7 +308,9 @@ struct Service {
 
 #[derive(Clone)]
 struct ServeSpec {
-    root: PathBuf,
+    /// The folder of the run.
+    folder: PathBuf,
+    root: Option<PathBuf>,
     config: Option<PathBuf>,
     mode: Option<String>,
     dir: Option<PathBuf>,
@@ -311,6 +322,7 @@ impl ServeSpec {
             config: self.config.as_deref(),
             mode: self.mode.as_deref(),
             dir: self.dir.as_deref(),
+            root: self.root.as_deref(),
         }
     }
 }
@@ -415,12 +427,12 @@ fn canonical_project_name(project: &str) -> String {
 }
 
 fn spawn_host_child(
-    root: &Path,
+    folder: &Path,
     given: Given,
     script: &Path,
     worker_only: bool,
 ) -> Result<(Service, String), String> {
-    let mut command = host_command(root, given, script, "--serve");
+    let mut command = host_command(folder, given, script, "--serve");
     if worker_only {
         command.arg("--worker");
     }
@@ -445,7 +457,7 @@ fn unsupported(first: &str) -> Option<String> {
 /// requested, and then answers module requests until the process exits. Returns the resolved
 /// config's path.
 pub fn serve(
-    root: &Path,
+    folder: &Path,
     given: Given,
     out_dir: &Path,
     prewarm_workers: usize,
@@ -464,7 +476,8 @@ pub fn serve(
     *HOST_OUT_DIR.lock().unwrap_or_else(|e| e.into_inner()) = Some(out_dir.to_path_buf());
     let script = write_host(out_dir)?;
     let spec = ServeSpec {
-        root: root.to_path_buf(),
+        folder: folder.to_path_buf(),
+        root: given.root.map(Path::to_path_buf),
         config: given.config.map(Path::to_path_buf),
         mode: given.mode.map(String::from),
         dir: given.dir.map(Path::to_path_buf),
@@ -473,7 +486,7 @@ pub fn serve(
     *SERVE_SPEC.lock().unwrap() = Some(spec);
     slot_spawned()[0].store(true, Ordering::Release);
     spawn_pool_range(1, prewarm_workers.min(MAX_POOL_WORKERS));
-    let (service, first) = match spawn_host_child(root, given, &script, false) {
+    let (service, first) = match spawn_host_child(folder, given, &script, false) {
         Ok(res) => res,
         Err(err) => {
             shutdown();
@@ -505,7 +518,7 @@ fn spawn_pool_range(start: usize, target: usize) {
                 return;
             }
             if let Ok((svc, _ready)) =
-                spawn_host_child(&spec.root, spec.given(), &spec.script, true)
+                spawn_host_child(&spec.folder, spec.given(), &spec.script, true)
             {
                 if SHUTTING_DOWN.load(Ordering::Acquire) {
                     end_hosts(vec![svc]);

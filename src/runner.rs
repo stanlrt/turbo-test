@@ -176,10 +176,12 @@ thread_local! {
     static CUSTOM_MAIN_FIELDS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     /// The condition / main-field overrides the kept node_modules of this worker's reused isolate
     /// were evaluated under (`None` before its first file).
-    static DEPS_RESOLVED_OVERRIDES: RefCell<Option<PackageOverrides>> = const { RefCell::new(None) };
+    static DEPS_RESOLVED_OVERRIDES: RefCell<Option<(PackageOverrides, Option<String>)>> = const { RefCell::new(None) };
     /// The extra export conditions of an import inside an externalised package of a vitest DOM
     /// file (`ssr.resolve.conditions`, as Node gets them); `None` when they are the file's own.
     static EXTERNAL_CONDITIONS: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
+    /// The aliases of the file's project in the resolved config, as TURBO_ALIAS has them.
+    static PROJECT_ALIASES: RefCell<Option<String>> = const { RefCell::new(None) };
     /// `resolve_config_id` of the jest config the resolver options above come from (0: none).
     static RESOLVE_CONFIG_ID: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// A fingerprint of `package_overrides()` for the resolve memo's key: the memo shared between
@@ -405,22 +407,25 @@ fn reset_app_registry(stale: &[PathBuf], flipped: bool) {
     }
 }
 
-/// Parsed `resolve.alias`/`test.alias` (from launcher's TURBO_ALIAS), as oxc alias entries. Cached
-/// for the process — the config is fixed for a whole run. Empty when no aliases are configured.
+/// The `resolve.alias`/`test.alias` of the current file: those of its project, else the launcher's
+/// TURBO_ALIAS.
+fn alias_text() -> String {
+    let of_project = PROJECT_ALIASES.with(|c| c.borrow().clone());
+    of_project.unwrap_or_else(|| std::env::var("TURBO_ALIAS").unwrap_or_default())
+}
+
+/// Parsed [`alias_text`], as oxc alias entries. The last ones are kept.
 fn config_alias_list() -> oxc_resolver::Alias {
     thread_local! {
-        static ALIASES: RefCell<Option<oxc_resolver::Alias>> = const { RefCell::new(None) };
+        static ALIASES: RefCell<(String, oxc_resolver::Alias)> = RefCell::default();
     }
+    let text = alias_text();
     ALIASES.with(|c| {
-        if let Some(a) = c.borrow().as_ref() {
-            return a.clone();
+        if c.borrow().0 != text {
+            let parsed = parse_alias_list(&text);
+            *c.borrow_mut() = (text, parsed);
         }
-        let parsed: oxc_resolver::Alias = std::env::var("TURBO_ALIAS")
-            .ok()
-            .map(|raw| parse_alias_list(&raw))
-            .unwrap_or_default();
-        *c.borrow_mut() = Some(parsed.clone());
-        parsed
+        c.borrow().1.clone()
     })
 }
 
@@ -692,12 +697,14 @@ fn node_env_conditions(
 /// The current file's extra conditions, main fields and external importers' conditions.
 type PackageOverrides = (Vec<String>, Vec<String>, Option<Vec<String>>);
 
-fn package_overrides() -> PackageOverrides {
-    (
+/// Those of the current file, and the aliases of its project.
+fn package_overrides() -> (PackageOverrides, Option<String>) {
+    let overrides = (
         CUSTOM_EXPORT_CONDITIONS.with(|c| c.borrow().clone()),
         CUSTOM_MAIN_FIELDS.with(|c| c.borrow().clone()),
         EXTERNAL_CONDITIONS.with(|c| c.borrow().clone()),
-    )
+    );
+    (overrides, PROJECT_ALIASES.with(|c| c.borrow().clone()))
 }
 
 /// Whether the worker's kept node_modules were evaluated under the other condition set than
@@ -723,7 +730,7 @@ fn node_env_flipped() -> bool {
 }
 
 /// The resolvers by (nearest tsconfig, ESM importer, CJS-first resolution, require_fallback,
-/// custom module dirs, custom export conditions).
+/// custom module dirs, custom export conditions, … , aliases).
 type ProjectResolver = oxc_resolver::ResolverGeneric<crate::ts_cjs_interop::ConfigFileSystem>;
 
 type ResolverCache = HashMap<
@@ -737,6 +744,7 @@ type ResolverCache = HashMap<
         bool,
         bool,
         Vec<String>,
+        String,
     ),
     std::rc::Rc<ProjectResolver>,
 >;
@@ -851,6 +859,7 @@ fn cached_resolver(
         crate::vue::enabled(from_dir),
         NODE_ENV_RESOLUTION.with(|c| c.get()),
         CUSTOM_MAIN_FIELDS.with(|c| c.borrow().clone()),
+        alias_text(),
     );
     RESOLVERS.with(|m| {
         if let Some(r) = m.borrow().get(&key) {
@@ -9048,15 +9057,12 @@ fn read_app_source(file: &Path) -> Option<String> {
     }
     let src = crate::mock_scope::plain_mock_paths(file, &src).unwrap_or(src);
     let root = std::env::current_dir().ok()?;
-    let aliases: Vec<(String, String)> = std::env::var("TURBO_ALIAS")
-        .map(|raw| {
-            raw.split('\u{1e}')
-                .filter_map(|r| r.split_once('\u{1f}'))
-                .filter(|(k, v)| !k.is_empty() && !v.is_empty())
-                .map(|(k, v)| (k.to_string(), v.to_string()))
-                .collect()
-        })
-        .unwrap_or_default();
+    let text = alias_text();
+    let records = text.split('\u{1e}').filter_map(|r| r.split_once('\u{1f}'));
+    let aliases: Vec<(String, String)> = records
+        .filter(|(k, v)| !k.is_empty() && !v.is_empty())
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
     Some(crate::import_glob::expand(file, &src, &root, &aliases).unwrap_or(src))
 }
 
@@ -16283,6 +16289,7 @@ fn text_overrides(dom: bool) -> PackageOverrides {
 fn set_package_overrides(entry: &Path) {
     CUSTOM_MAIN_FIELDS.with(|c| c.borrow_mut().clear());
     EXTERNAL_CONDITIONS.with(|c| c.borrow_mut().take());
+    PROJECT_ALIASES.with(|c| c.borrow_mut().take());
     if jest_project(entry) {
         return;
     }
@@ -16292,6 +16299,7 @@ fn set_package_overrides(entry: &Path) {
         Some(p) => evaluated_overrides(&p.raw["resolve"], dom, crate::vite_modules::enabled()),
         None => text_overrides(dom),
     };
+    PROJECT_ALIASES.with(|c| *c.borrow_mut() = project.map(|it| it.aliases.clone()));
     if let Some(external) = external {
         EXTERNAL_CONDITIONS.with(|c| *c.borrow_mut() = Some(external_conditions(external)));
     }

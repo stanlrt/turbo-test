@@ -1060,6 +1060,86 @@ fn an_include_that_may_hide_tests_stops_the_run_or_is_named() {
     assert!(run.all().contains(note), "{}", run.all());
 }
 
+/// `root` is the folder of the tests and of what the config names; `--root` wins, and the config file is there.
+#[test]
+fn root_of_the_config_and_of_the_flag_is_the_folder_of_the_run() {
+    let seen = "import { it } from 'vitest'\nit(String(globalThis.seen), () => {})\n";
+    let files = [
+        ("a.test.ts", seen),
+        ("src/b.test.ts", seen),
+        ("src/deep/c.test.ts", seen),
+        ("src/setup.ts", "globalThis.seen = 'src'\n"),
+        ("setup.ts", "globalThis.seen = 'top'\n"),
+    ];
+    for (name, options) in [
+        (
+            "vite",
+            "root: './src', test: { include: ['*.test.ts'], setupFiles: ['./setup.ts'] }",
+        ),
+        (
+            "test",
+            "test: { root: './src', include: ['*.test.ts'], setupFiles: ['./setup.ts'] }",
+        ),
+    ] {
+        let p = project(
+            &format!("root-{name}"),
+            &format!("export default {{ {options} }}\n"),
+            &files,
+        );
+        for mode in VITE_MODES {
+            let all = outcome(&p, mode, &[], &[]);
+            assert_eq!(all.1, ["b.test.ts: src=passed"], "{name} {mode}");
+        }
+    }
+    let config =
+        "export default { test: { include: ['**/*.test.ts'], setupFiles: ['./setup.ts'] } }\n";
+    let p = project("root-flag", "export default {}\n", &files);
+    p.file("src/vitest.config.ts", config);
+    let expected = ["b.test.ts: src=passed", "c.test.ts: src=passed"];
+    for mode in VITE_MODES {
+        let all = outcome(&p, mode, &["--root", "src"], &[]);
+        assert_eq!(all.1, expected, "{mode}");
+        let one = outcome(&p, mode, &["--root", "src", "deep/c"], &[]);
+        assert_eq!(one.1, expected[1..], "{mode}");
+    }
+}
+
+#[test]
+fn each_project_has_its_own_aliases() {
+    let test = "import { it } from 'vitest'
+import { name } from 'lib'
+import { inner } from './shared'
+it(name + inner + Object.values(import.meta.glob('@/*.ts', { eager: true, import: 'name' })), () => {})\n";
+    let own = |name: &str| {
+        format!("{{ resolve: {{ alias: {{ lib: here('./{name}/lib.ts'), '@': here('./{name}') }} }}, test: {{ name: '{name}', include: ['{name}.test.ts'] }} }}")
+    };
+    let config = format!(
+        "import {{ fileURLToPath }} from 'node:url'
+const here = (path) => fileURLToPath(new URL(path, import.meta.url))
+export default {{ test: {{ projects: [{}, {}] }} }}\n",
+        own("one"),
+        own("two")
+    );
+    let files = [
+        ("one.test.ts", test),
+        ("two.test.ts", test),
+        ("one/lib.ts", "export const name = 1\n"),
+        ("two/lib.ts", "export const name = 2\n"),
+        ("shared.ts", "export { name as inner } from 'lib'\n"),
+    ];
+    let p = project("aliases-projects", &config, &files);
+    for mode in VITE_MODES {
+        for env in [&[][..], &[("TURBO_REUSE_ISOLATE", "1")]] {
+            let all = outcome(&p, mode, &["--jobs", "1"], env);
+            assert_eq!(
+                all.1,
+                ["one.test.ts: 21=passed", "two.test.ts: 42=passed"],
+                "{mode} {env:?}"
+            );
+        }
+    }
+}
+
 /// Options of the config by other means than a literal in `test`.
 #[test]
 fn literal_options_are_those_of_test() {

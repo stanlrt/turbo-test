@@ -2561,10 +2561,12 @@ fn run_vite_host(raw: &[String], cwd: &Path) {
         path.map(|path| absolute_in(cwd, Path::new(&path)))
     };
     let (config, dir) = (path(&["--config", "-c"]), path(&["--dir"]));
+    let root = path(&["--root", "-r"]);
     let given = crate::vite_host::Given {
         config: config.as_deref(),
         mode: mode.as_deref(),
         dir: dir.as_deref(),
+        root: root.as_deref(),
     };
     let base = std::env::var_os("TURBO_CACHE_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
     let out = base.join(format!("vite-host-{}", std::process::id()));
@@ -2637,6 +2639,18 @@ fn check_resolved_retry(
     }
 }
 
+/// The regular expression of an alias of the project. Vite's own client aliases (`/@vite/env`,
+/// `/@vite/client`) never apply to tests.
+fn regex_alias(project: &serde_json::Value) -> Option<&serde_json::Value> {
+    let is_of_vite = |alias: &&serde_json::Value| {
+        let replacement = alias["replacement"].as_str().unwrap_or_default();
+        replacement.starts_with("/@fs/") && replacement.contains("/vite/dist/client/")
+    };
+    let mut aliases = project["resolve"]["alias"].as_array()?.iter();
+    let alias = aliases.find(|alias| !alias["find"].is_string() && !is_of_vite(alias))?;
+    Some(&alias["find"])
+}
+
 /// Plan env and runner flags from a resolved configuration (no static config reading).
 fn resolved_config_env(
     resolved: &crate::resolved_config::Resolved,
@@ -2673,27 +2687,10 @@ fn resolved_config_env(
     let mut aliases = std::collections::BTreeSet::new();
     let mut inline = std::collections::BTreeSet::new();
     for project in &resolved.projects {
-        for alias in project.raw["resolve"]["alias"]
-            .as_array()
-            .into_iter()
-            .flatten()
-        {
-            let replacement = alias["replacement"].as_str().unwrap_or_default();
-            match alias["find"].as_str() {
-                Some(find) => {
-                    aliases.insert(format!("{find}\u{1f}{replacement}"));
-                }
-                // Vite's own client aliases (`/@vite/env`, `/@vite/client`) never apply to tests.
-                None if replacement.starts_with("/@fs/")
-                    && replacement.contains("/vite/dist/client/") => {}
-                None => {
-                    return Err(format!(
-                        "unsupported regular-expression alias {}",
-                        alias["find"]
-                    ))
-                }
-            }
+        if let Some(find) = regex_alias(&project.raw) {
+            return Err(format!("unsupported regular-expression alias {find}"));
         }
+        aliases.extend(crate::resolved_config::alias_records(&project.raw));
         match &project.raw["deps"]["inline"] {
             serde_json::Value::Bool(true) => {
                 inline.insert("*".to_string());
@@ -2798,7 +2795,7 @@ pub fn plan(raw: Vec<String>, proc_cwd: &Path) -> Plan {
     // Discovery root: --root/--dir override cwd.
     let cwd: PathBuf = match &opts.root {
         Some(r) => absolute_in(proc_cwd, Path::new(r)),
-        None => proc_cwd.to_path_buf(),
+        None => resolved_root().unwrap_or(proc_cwd).to_path_buf(),
     };
     let forced = opts
         .config
@@ -3280,13 +3277,18 @@ fn config_env(
 }
 
 /// Opts-only switches: `--root`, `--passWithNoTests`, `--isolate`.
+/// The `root` that Vite resolved.
+fn resolved_root() -> Option<&'static Path> {
+    crate::resolved_config::active().map(|it| it.root.as_path())
+}
+
 fn push_opts_env(opts: &Opts, proc_cwd: &Path, env: &mut Vec<(&'static str, String)>) {
     // `--root`: the reports name the files relative to it (cli.rs `display_names`).
-    if let Some(r) = &opts.name_root {
-        env.push((
-            "TURBO_ROOT",
-            absolute_in(proc_cwd, Path::new(r)).display().to_string(),
-        ));
+    let given = opts.name_root.as_ref();
+    let given = given.map(|root| absolute_in(proc_cwd, Path::new(root)));
+    let of_config = || resolved_root().filter(|root| *root != proc_cwd);
+    if let Some(root) = given.or_else(|| of_config().map(Path::to_path_buf)) {
+        env.push(("TURBO_ROOT", root.display().to_string()));
     }
 
     // `--passWithNoTests` also covers a test file that collects no test at all (vitest: no

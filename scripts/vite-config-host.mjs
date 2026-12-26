@@ -3,7 +3,7 @@
 // config file (plugins' config hooks included), resolves every project, globs its test files
 // and serialises the fields the runner executes. Unknown inputs fail; nothing is guessed.
 //
-// Usage: node vite-config-host.mjs <root> [--config <file>] [--mode <name>] [vitest CLI filters...]
+// Usage: node vite-config-host.mjs <folder> [--root <folder>] [--config <file>] [--mode <name>] [vitest CLI filters...]
 import { createRequire } from "node:module";
 import { createReadStream, writeSync } from "node:fs";
 import { Socket } from "node:net";
@@ -13,12 +13,15 @@ import { cacheKeyListener, clearModuleCache, hasOwnPlugins } from "./vite-module
 import { endGlobalSetup, globalHandlers, hasGlobalSetup, provided } from "./vite-global-setup.mjs";
 import { missingApi, moduleFetcher, transformMap, withoutStub } from "./vite-module-fetch.mjs";
 
-const [root, ...rest] = process.argv.slice(2);
-if (!root) throw new Error("vite-config-host: missing <root>");
-const cwd = resolve(root);
+const [folder, ...rest] = process.argv.slice(2);
+if (!folder) throw new Error("vite-config-host: missing <folder>");
+const cwd = resolve(folder);
 const require = createRequire(resolve(cwd, "package.json"));
-const vitestFolder = dirname(require.resolve("vitest/node")).replaceAll("\\", "/");
-const vitestNode = await import(pathToFileURL(require.resolve("vitest/node")).href);
+const rootAt = rest.indexOf("--root");
+// (the `--root` of a run may have a Vitest that the folder of the run has not)
+const find = (name) => require.resolve(name, { paths: [cwd, ...(rootAt < 0 ? [] : [rest[rootAt + 1]])] });
+const vitestFolder = dirname(find("vitest/node")).replaceAll("\\", "/");
+const vitestNode = await import(pathToFileURL(find("vitest/node")).href);
 
 const serve = rest.includes("--serve");
 const workerOnly = rest.includes("--worker");
@@ -53,6 +56,8 @@ const takeOption = (name) => {
 const configFile = takeOption("--config");
 const mode = takeOption("--mode");
 const dir = takeOption("--dir");
+// (without it the `root` of the config applies, else the folder of the run)
+const root = takeOption("--root");
 const filters = args;
 
 const toPattern = (value) =>
@@ -217,7 +222,7 @@ process.env.TEST = "true";
 process.env.VITEST = "true";
 process.env.NODE_ENV ??= "test";
 const vitest = await vitestNode.createVitest("test", {
-  root: cwd,
+  ...(root && { root }),
   config: configFile,
   mode,
   ...(dir && { dir }),
@@ -230,7 +235,7 @@ const coverageEnabled = Boolean(vitest.config?.coverage?.enabled);
 if (coverageEnabled) vitest.config.coverage.enabled = false;
 // Vite is Vitest's: the project itself may not depend on it.
 const versions = () => {
-  const manifest = require.resolve("vitest/package.json");
+  const manifest = find("vitest/package.json");
   return { vitest: require(manifest).version, vite: createRequire(manifest)("vite/package.json").version };
 };
 const unsupported = serve ? missingApi(vitest.projects, versions) : undefined;
@@ -255,7 +260,7 @@ try {
     for (const key of new Set([...Object.keys(envBefore), ...Object.keys(process.env)])) {
       if (envBefore[key] !== process.env[key]) processEnv[key] = process.env[key] ?? null;
     }
-    const config = { schema: "jos-vitest-config/2", vitest: vitestNode.version ?? null, vite: vitestNode.viteVersion, root: cwd, processEnv, globalSetup: hasGlobalSetup(vitest), seed: shownSeed(), coverage: serialiseCoverage(vitest.config.coverage), projects };
+    const config = { schema: "jos-vitest-config/2", vitest: vitestNode.version ?? null, vite: vitestNode.viteVersion, root: vitest.config.root, processEnv, globalSetup: hasGlobalSetup(vitest), seed: shownSeed(), coverage: serialiseCoverage(vitest.config.coverage), projects };
     if (!serve && !hold) process.stdout.write(JSON.stringify(config, null, 1));
     else tell(config);
     if (serve) await serveTransforms(vitest);

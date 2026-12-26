@@ -26,6 +26,8 @@ pub struct Project {
     pub hook_timeout: Option<u64>,
     pub env: Vec<(String, String)>,
     pub files: Vec<PathBuf>,
+    /// Its `resolve.alias` as `TURBO_ALIAS` has it, without those with a regular expression.
+    pub aliases: String,
     pub raw: Value,
 }
 
@@ -59,6 +61,16 @@ fn strings(value: &Value) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// The aliases of a project whose `find` is a string: `find U+001F replacement`.
+pub fn alias_records(project: &Value) -> Vec<String> {
+    let aliases = project["resolve"]["alias"].as_array().into_iter().flatten();
+    let record = |alias: &Value| {
+        let replacement = alias["replacement"].as_str().unwrap_or_default();
+        Some(format!("{}\u{1f}{replacement}", alias["find"].as_str()?))
+    };
+    aliases.filter_map(record).collect()
 }
 
 fn project(value: &Value) -> Result<Project, String> {
@@ -103,6 +115,7 @@ fn project(value: &Value) -> Result<Project, String> {
         hook_timeout: value.get("hookTimeout").and_then(Value::as_u64),
         env,
         files,
+        aliases: alias_records(value).join("\u{1e}"),
         raw: value.clone(),
     })
 }
