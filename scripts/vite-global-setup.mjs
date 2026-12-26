@@ -49,14 +49,25 @@ async function whileAlive(requests, work, otherwise) {
 // The process ends: the teardowns of a run that was cut off, and from here an error ends it.
 export async function endGlobalSetup(requests) {
   await whileAlive(requests, runGlobalTeardowns(), () => true);
-  process.off("uncaughtException", report).off("unhandledRejection", report);
+  process.off("uncaughtException", reportException).off("unhandledRejection", report);
 }
 
 // What the config or a setup left running can fail while the tests run: they go on, and the run fails.
-export const watchErrors = () => process.on("uncaughtException", report).on("unhandledRejection", report);
+// Every process that transforms modules runs the config too, so there a port or a lock file of the
+// first process is taken: that is shown, and does not count.
+let isFirst = true;
+export function watchErrors(first) {
+  isFirst = first;
+  process.on("uncaughtException", reportException).on("unhandledRejection", report);
+}
+const TAKEN = ["EADDRINUSE", "EEXIST"];
 function report(error) {
-  uncaught = true;
+  uncaught ||= isFirst || !TAKEN.includes(error?.code);
   console.error("Unhandled Error", error);
+}
+// An exception that a handler of the config takes is none, as in Vitest. A rejection is one all the same.
+function reportException(error) {
+  if (process.listenerCount("uncaughtException") === 1) report(error);
 }
 
 function changesSince(before) {

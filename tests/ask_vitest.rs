@@ -567,16 +567,18 @@ writeFileSync('pid', String(process.pid))\n{code}\nexport default () => ({{}})\n
     }
 }
 
-/// It is shown, and the tests go on.
-#[test]
-fn an_error_of_the_config_while_the_tests_run_fails_the_run() {
-    let test = "import { existsSync, writeFileSync } from 'node:fs'
+/// It runs until the timer of the config has failed.
+const WAITS: &str = "import { existsSync, writeFileSync } from 'node:fs'
 import { it } from 'vitest'
 it('x', () => {
   writeFileSync('started', '')
   const start = performance.now()
   while (!existsSync('failed') && performance.now() - start < 5000);
 })\n";
+
+/// It is shown, and the tests go on.
+#[test]
+fn an_error_of_the_config_while_the_tests_run_fails_the_run() {
     for failure in [
         "throw new Error('not caught')",
         "Promise.reject(new Error('not caught'))",
@@ -596,11 +598,55 @@ export default () => ({{}})\n"
             &[("TURBO_VITE_HOST", "1")],
             &[("TURBO_VITE_MODULES", "1")],
         ] {
-            let p = project("uncaught", &config, &[("a.test.ts", test)]);
+            let p = project("uncaught", &config, &[("a.test.ts", WAITS)]);
             let run = run(&p, &[], env);
             assert_eq!(passed(&run), ["x"], "{env:?}: {}", run.all());
             assert_eq!(run.code, Some(1), "{env:?}: {}", run.all());
             assert!(run.all().contains("not caught"), "{env:?}: {}", run.all());
         }
     }
+}
+
+/// Vitest leaves an exception to the handler that a config sets.
+#[test]
+fn an_error_that_a_handler_of_the_config_takes_does_not_fail_the_run() {
+    let config = "import { existsSync, writeFileSync } from 'node:fs'
+process.on('uncaughtException', () => {})
+const waits = setInterval(() => {
+  if (!existsSync('started')) return
+  clearInterval(waits)
+  writeFileSync('failed', '')
+  throw new Error('taken')
+}, 10)
+export default () => ({})\n";
+    for env in [
+        &[][..],
+        &[("TURBO_VITE_HOST", "1")],
+        &[("TURBO_VITE_MODULES", "1")],
+    ] {
+        let p = project("taken", config, &[("a.test.ts", WAITS)]);
+        let run = run(&p, &[], env);
+        assert_eq!(run.code, Some(0), "{env:?}: {}", run.all());
+    }
+}
+
+/// A larger run transforms in several processes, and each runs the config: what the first process
+/// holds is taken there. Vitest has one process and sees no error.
+#[test]
+fn a_lock_file_of_the_config_does_not_fail_a_run_with_many_files() {
+    let test = "import { it } from 'vitest'
+it('x', () => {
+  const start = performance.now()
+  while (performance.now() - start < 200);
+})\n";
+    let config = "import { openSync, rmSync } from 'node:fs'
+setTimeout(() => openSync('lock', 'wx'), 300)
+process.on('exit', () => rmSync('lock', { force: true }))
+export default () => ({})\n";
+    let names: Vec<String> = (0..40).map(|n| format!("f{n}.test.ts")).collect();
+    let files: Vec<(&str, &str)> = names.iter().map(|name| (name.as_str(), test)).collect();
+    let p = project("lock", config, &files);
+    let env = [("TURBO_VITE_MODULES", "1"), ("TURBO_JOBS", "4")];
+    let run = run(&p, &[], &env);
+    assert_eq!(run.code, Some(0), "{}", run.all());
 }
