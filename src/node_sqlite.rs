@@ -30,10 +30,14 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::ffi::{c_char, c_int, CStr, CString};
 use std::rc::Rc;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 /// 2^53 - 1: the largest integer a JavaScript number holds exactly.
 pub const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
+
+/// An id that no table gives.
+const NO_STATEMENT: u32 = 0;
 
 /// Everything this thread holds open.
 #[derive(Default)]
@@ -208,6 +212,12 @@ pub fn flag(request: &Json, key: &str) -> bool {
 
 pub fn items<'a>(request: &'a Json, key: &str) -> &'a [Json] {
     request[key].as_array().map_or(&[], Vec::as_slice)
+}
+
+/// Whether `--node-features` asks for this version of Node or a newer one.
+pub fn node_at_least(version: u32) -> bool {
+    static LEVEL: OnceLock<u32> = OnceLock::new();
+    *LEVEL.get_or_init(crate::runner::node_features) >= version
 }
 
 fn not_open() -> Fault {
@@ -420,11 +430,23 @@ fn prepare(request: &Request) -> Result<Json, Fault> {
     let database = database_of(request)?;
     let owner = request.values.owner.clone();
     let is_tagged = flag(request, "tagged");
-    let statement = Statement::prepare(database, text(request, "sql"), owner, is_tagged)?;
+    let sql = text(request, "sql");
+    let Some(statement) = Statement::prepare(database, sql, owner, is_tagged)? else {
+        return without_statement();
+    };
     Ok(REGISTRY.with(|registry| {
         registry.statements.sweep(Statement::is_abandoned);
         json!(registry.statements.insert(|id| statement.known_as(id)))
     }))
+}
+
+/// Node 22 gives a statement for SQL that has none. It is one that has been finalized.
+fn without_statement() -> Result<Json, Fault> {
+    if node_at_least(24) {
+        let message = "The SQL query contains no statements.";
+        return Err(Fault::new("TypeError", "ERR_INVALID_ARG_VALUE", message));
+    }
+    Ok(json!(NO_STATEMENT))
 }
 
 /// `close()` of a statement.

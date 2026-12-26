@@ -80,6 +80,8 @@ All notable changes to `@miaskiewicz/turbo-test`. Format based on
 
 ### Fixed
 
+- `node:sqlite`: `prepare()` accepts SQL without a statement as Node 22 does, unless `--node-features` is 24 or 26: what
+  it gives says that it was finalized.
 - `node:sqlite` works while a test has replaced `JSON.parse`, `JSON.stringify` or `Buffer`.
 - A panic in a native function of the runtime is an error of the test that called it. It ended the whole run.
 - `node:sqlite`: a `timeout` that is no 32-bit integer is refused, as in Node. It ended the whole run.

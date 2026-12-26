@@ -420,3 +420,9 @@ test('it uses its own JSON and Buffer', () => {
   }
   assert.deepEqual({ ...row }, { a: 'text', b: new Uint8Array([2, 3]) });
 });
+
+test('SQL without a statement is refused', () => {
+  for (const sql of ['', '  ', '-- nothing']) {
+    assert.throws(() => orchard().prepare(sql), { name: 'TypeError', code: 'ERR_INVALID_ARG_VALUE', message: 'The SQL query contains no statements.' });
+  }
+});

@@ -534,18 +534,12 @@ fn only_the_first_statement_is_prepared() {
 }
 
 #[test]
-fn sql_without_a_statement_is_refused() {
+fn sql_without_a_statement_gives_one_that_is_finalized() {
     let id = open_memory();
     for sql in ["", "   ", "-- just a comment"] {
-        assert_eq!(
-            error_of(&prepared(id, sql)),
-            (
-                "TypeError",
-                "ERR_INVALID_ARG_VALUE",
-                "The SQL query contains no statements."
-            ),
-            "{sql:?}"
-        );
+        let nothing = prepared(id, sql)["ok"].clone();
+        let reply = execute("run", &nothing, json!({}));
+        assert_eq!(error_of(&reply).2, "statement has been finalized");
     }
 }
 
