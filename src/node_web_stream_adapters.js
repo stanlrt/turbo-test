@@ -16,7 +16,7 @@ const __adaptIsCodecError = (code) => /^Z_(?!OK$|STREAM_END$)/.test(code) || (gl
 // What a codec or a stream that closed early reports, as the web streams' own kind of error.
 function __adaptError(error) {
   const code = error?.code;
-  if (code === 'ERR_STREAM_PREMATURE_CLOSE') return Object.assign(__abortError(), { cause: error });
+  if (code === 'ERR_STREAM_PREMATURE_CLOSE') return new __AbortError(undefined, { cause: error });
   if (__adaptIsCodecError(code)) return Object.assign(new TypeError(undefined, { cause: error }), { code });
   return error;
 }

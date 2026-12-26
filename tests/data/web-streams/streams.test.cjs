@@ -550,3 +550,26 @@ test('node:stream tells the state of a web stream', async () => {
   assert.strictEqual(isErrored(stream), false);
   assert.strictEqual(isErrored(new ReadableStream({ start(c) { c.error(new Error('x')); } })), true);
 });
+
+test('the init of a strategy is an object and no array, and the message says what was given', () => {
+  for (const Strategy of [CountQueuingStrategy, ByteLengthQueuingStrategy]) {
+    for (const [init, received] of [[[], 'an instance of Array'], [1n, 'type bigint (1n)'], ['x', "type string ('x')"], [null, 'null'], [function name() {}, 'function name']]) {
+      assert.throws(() => new Strategy(init), { name: 'TypeError', code: 'ERR_INVALID_ARG_TYPE', message: `The "init" argument must be of type object. Received ${received}` });
+    }
+  }
+});
+
+test('an AbortError is of the class AbortError', async () => {
+  const cancelled = new CompressionStream('gzip');
+  const writer = cancelled.writable.getWriter();
+  await cancelled.readable.cancel();
+  const waiting = new CompressionStream('gzip');
+  const read = failure(waiting.readable.getReader().read());
+  await waiting.writable.abort();
+  const early = AbortSignal.abort('why');
+  const errors = [await failure(writer.closed), await read, await failure(require('node:events').once(new EventTarget(), 'x', { signal: early })), await failure(require('node:timers/promises').setTimeout(1, 0, { signal: early }))];
+  for (const error of errors) {
+    assert.deepStrictEqual([error.constructor.name, error.name, error.code, error.message, Object.keys(error)], ['AbortError', 'AbortError', 'ABORT_ERR', 'The operation was aborted', ['code', 'name']]);
+  }
+  assert.deepStrictEqual(errors.map(({ cause }) => cause), [undefined, undefined, 'why', 'why']);
+});

@@ -11,15 +11,9 @@ const __wsFinish = (name, cls, accessors) => {
   }
   return cls;
 };
-const __wsReceived = (value) => {
-  if (value === null || value === undefined) return String(value);
-  if (typeof value === 'function') return `function ${value.name}`;
-  if (typeof value === 'string') return `type string ('${value.length > 25 ? `${value.slice(0, 25)}...` : value}')`;
-  return `type ${typeof value} (${String(value)})`;
-};
 const __wsStrategyInit = (init) => {
-  if (init === null || typeof init !== 'object') {
-    throw __wsCodeError(TypeError, 'ERR_INVALID_ARG_TYPE', `The "init" argument must be of type object. Received ${__wsReceived(init)}`);
+  if (init === null || typeof init !== 'object' || Array.isArray(init)) {
+    throw __wsCodeError(TypeError, 'ERR_INVALID_ARG_TYPE', `The "init" argument must be of type object. Received ${__bufferReceived(init)}`);
   }
   if (init.highWaterMark === undefined) throw __wsCodeError(TypeError, 'ERR_MISSING_OPTION', 'init.highWaterMark is required');
   return +init.highWaterMark;

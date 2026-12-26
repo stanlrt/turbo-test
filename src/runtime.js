@@ -3240,13 +3240,17 @@ Object.defineProperty(__EventEmitter.prototype, __kCapture, { value: false, writ
 /* __TT_NODE_WARNINGS__ */
 /* __TT_NODE_PROCESS_USAGE__ */
 /* __TT_NODE_PROCESS_IDS__ */
+// Node's AbortError is a class of its own, which `error.constructor.name` and inspect() tell.
+const { AbortError: __AbortError } = { AbortError: class extends Error {
+  constructor(message = 'The operation was aborted', options = undefined) {
+    super(message, options);
+    this.code = 'ABORT_ERR';
+    this.name = 'AbortError';
+  }
+} };
 // events.once / events.on as Node's: an 'error' event rejects (unless 'error' is awaited), an
 // aborted signal rejects with an AbortError, EventTarget sources use addEventListener.
-function __eventsAbortError(signal) {
-  const error = new Error('The operation was aborted', { cause: signal?.reason });
-  error.name = 'AbortError'; error.code = 'ABORT_ERR';
-  return error;
-}
+const __eventsAbortError = (signal) => new __AbortError(undefined, { cause: signal?.reason });
 function __eventsListen(emitter, name, listener) {
   if (typeof emitter?.on === 'function') { emitter.on(name, listener); return () => emitter.removeListener(name, listener); }
   if (typeof emitter?.addEventListener !== 'function') throw __targetTypeError('emitter', 'an instance of EventEmitter', emitter);
@@ -4428,7 +4432,7 @@ if ((globalThis.__ttPlatform || 'darwin') !== 'win32') {
 }
 const __constants = Object.assign({}, __os.constants.errno, __os.constants.priority, __os.constants.signals, __fsConstants);
 // the global timers (vi.useFakeTimers drives these same functions)
-const __abortError = (signal) => { const e = new Error('The operation was aborted'); e.name = 'AbortError'; e.code = 'ABORT_ERR'; if (signal && signal.reason !== undefined) e.cause = signal.reason; return e; };
+const __abortError = (signal) => new __AbortError(undefined, signal?.reason === undefined ? undefined : { cause: signal.reason });
 const __timerPromise = (schedule, clear, value, options) => new Promise((resolve, reject) => {
   const signal = options && options.signal;
   if (signal && signal.aborted) { reject(__abortError(signal)); return; }

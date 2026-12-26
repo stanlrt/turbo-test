@@ -78,6 +78,10 @@ All notable changes to `@miaskiewicz/turbo-test`. Format based on
 
 ### Fixed
 
+- `new CountQueuingStrategy([])` and `new ByteLengthQueuingStrategy([])` are the type error of Node, whose message
+  tells a bigint and a long string as Node does.
+- The error of an abort is of a class `AbortError`, as in Node: `error.constructor.name` was `Error`. Its `cause` is
+  not enumerable.
 - `CompressionStream` and `DecompressionStream` take the `brotli` format and string chunks, as Node does, and refuse
   shared memory. Chunks, messages and trailing bytes follow the Node level: at 22 an `ArrayBuffer` without a view is
   refused and a second gzip member is read, at 24 it is the other way round.
