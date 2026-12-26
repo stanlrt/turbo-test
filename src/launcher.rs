@@ -25,7 +25,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::config_text::{DEFAULT_EXCLUDE, DEFAULT_INCLUDE};
+use crate::config_text::{texts, DEFAULT_EXCLUDE, DEFAULT_INCLUDE};
 use crate::glob_pattern::matches as glob_matches;
 
 /// The config files vitest 4 resolves, in its order (`configFiles` in vitest's constants:
@@ -194,6 +194,14 @@ impl Config {
             |path| crate::config_text::settings(&self.text, path),
         )
     }
+
+    /// `test` of a Vitest config, as JSON.
+    fn test(&self) -> std::sync::Arc<serde_json::Value> {
+        let source = self.source.as_deref();
+        let vitest = source.filter(|path| forced_jest_default(path, &self.text).is_none());
+        let test = vitest.map(|path| crate::config_text::test(&self.text, path));
+        test.unwrap_or_default()
+    }
 }
 
 /// Locate a vitest/vite config: with `forced` (a `-c/--config` path) use that exact file (its dir
@@ -246,22 +254,16 @@ struct Patterns {
     root: PathBuf,
     include: Option<Vec<String>>,
     exclude: Option<Vec<String>>,
-    /// What the run says at its end.
-    note: Option<String>,
 }
 
-fn vitest_patterns(start_dir: &Path, forced: Option<&Path>) -> Result<Option<Patterns>, String> {
-    let Some(config) = find_config(start_dir, forced) else {
-        return Ok(None);
-    };
-    let path = config.source.as_deref().unwrap_or(Path::new(""));
-    let globs = crate::config_text::globs(&config.text, path)?;
-    Ok(Some(Patterns {
+fn vitest_patterns(start_dir: &Path, forced: Option<&Path>) -> Option<Patterns> {
+    let config = find_config(start_dir, forced)?;
+    let test = config.test();
+    Some(Patterns {
         root: config.dir,
-        include: globs.include,
-        exclude: globs.exclude,
-        note: globs.note,
-    }))
+        include: texts(&test["include"]),
+        exclude: texts(&test["exclude"]),
+    })
 }
 
 /// Whether config text sets `key: true` (`key\s*:\s*true`, the first `key:` wins).
@@ -1413,23 +1415,6 @@ struct Found {
     files: Vec<PathBuf>,
     /// Those whose types Vitest checks.
     type_tests: Vec<PathBuf>,
-    /// What the run says at its end.
-    note: Option<String>,
-}
-
-/// `test.dir`, `test.includeSource` and `test.typecheck` of the Vitest config that governs `cwd`.
-fn config_discovery(
-    cwd: &Path,
-    forced: Option<&Path>,
-) -> Result<crate::test_settings::Discovery, String> {
-    let config = find_config(cwd, forced);
-    let source = config
-        .as_ref()
-        .and_then(|it| Some((it.source.as_deref()?, it.text.as_str())));
-    source.map_or_else(
-        || Ok(Default::default()),
-        |(path, text)| crate::test_settings::discovery(text, path),
-    )
 }
 
 /// Whether the file has tests inside its source, as Vitest looks for them.
@@ -1445,9 +1430,11 @@ fn discover_checked_mode(
 ) -> Result<Found, String> {
     let (jest, pats) = discovery_configs(cwd, forced_config, benchmark)?;
     let more = match pats {
-        Some(_) if !benchmark => config_discovery(cwd, forced_config)?,
-        _ => Default::default(),
+        Some(_) if !benchmark => find_config(cwd, forced_config),
+        _ => None,
     };
+    let more = more.map(|config| crate::test_settings::discovery(&config.test()));
+    let more = more.unwrap_or_default();
     let base = pats.as_ref().map_or(cwd, |p| p.root.as_path());
     let dir = more.dir.as_ref().filter(|_| !dir_given);
     let dir = dir.map(|dir| crate::runner::normalize_path(&base.join(dir)));
@@ -1461,9 +1448,7 @@ fn discover_checked_mode(
         jest: jest.as_ref(),
         more: &more,
     };
-    let mut found = selection.find(start)?;
-    found.note = pats.and_then(|pats| pats.note);
-    Ok(found)
+    selection.find(start)
 }
 
 /// The config that decides which files run: Jest's, or the patterns of Vitest's.
@@ -1475,27 +1460,22 @@ fn discovery_configs(
     let jest = discovery_jest_config(cwd, forced).filter(|_| !benchmark);
     match jest {
         Some(config) => Ok((Some(JestDiscovery::new(&config)?), None)),
-        None => Ok((None, run_patterns(cwd, forced, benchmark)?)),
+        None => Ok((None, run_patterns(cwd, forced, benchmark))),
     }
 }
 
 /// The patterns of a run of tests, or of one of benchmarks: `test.include` has no part in that.
-fn run_patterns(
-    cwd: &Path,
-    forced: Option<&Path>,
-    benchmark: bool,
-) -> Result<Option<Patterns>, String> {
+fn run_patterns(cwd: &Path, forced: Option<&Path>, benchmark: bool) -> Option<Patterns> {
     let patterns = vitest_patterns(cwd, forced);
     if !benchmark {
         return patterns;
     }
     let root = find_config(cwd, forced).map_or_else(|| cwd.to_path_buf(), |config| config.dir);
-    Ok(Some(Patterns {
+    Some(Patterns {
         root,
         include: Some(benchmark_globs(cwd, forced)),
-        exclude: patterns.ok().flatten().and_then(|it| it.exclude),
-        note: None,
-    }))
+        exclude: patterns.and_then(|it| it.exclude),
+    })
 }
 
 /// `include` and `exclude` as the walk from the folder `base` matches them.
@@ -2783,8 +2763,7 @@ fn plan_files(
     };
     let mut test_files = chosen(discovered.files);
     let types = unchecked_types(&chosen(discovered.type_tests));
-    let notes = discovered.note.into_iter().chain(types);
-    let notes = notes.chain(ask_vitest::unread_note());
+    let notes = types.into_iter().chain(ask_vitest::unread_note());
     notes.for_each(|note| push_note(&mut env, note));
     if test_files.is_empty() {
         // vitest: exit 1 (0 with --passWithNoTests), the filters, include and exclude
@@ -2869,17 +2848,13 @@ fn apply_resolved(
 ) -> Result<Found, String> {
     push_resolved_coverage(resolved, forward, env)?;
     resolved_config_env(resolved, env, forward)?;
-    let tags = crate::tags_config::read_resolved(resolved.projects.iter().map(|p| &p.raw))?;
+    let tags = crate::tags_config::read(resolved.projects.iter().map(|p| &p.raw))?;
     push_tags(tags, forward, env)?;
     let files = resolved.files();
     check_resolved(resolved, &files, forward, env)?;
     push_runner_options(resolved, forward, env);
     let type_tests = resolved.type_tests();
-    Ok(Found {
-        files,
-        type_tests,
-        note: None,
-    })
+    Ok(Found { files, type_tests })
 }
 
 /// What this runner cannot do stops a run that asked for Vite's config. Another one goes on, as it
@@ -3817,15 +3792,11 @@ fn push_parsed_coverage(
     let Some(config) = find_config(cwd, forced).filter(|_| !no_coverage(forward, env)) else {
         return Ok(false);
     };
-    let Some(path) = config.source.as_deref() else {
+    let test = config.test();
+    let Some(coverage) = crate::test_settings::coverage(&test) else {
         return Ok(false);
     };
-    let given = |flag: &str| has_flag(forward, flag);
-    let coverage = crate::test_settings::coverage(&config.text, path, given)?;
-    let Some(coverage) = coverage else {
-        return Ok(false);
-    };
-    push_coverage(&coverage, &config.dir, forward, env).map(|()| true)
+    push_coverage(coverage, &config.dir, forward, env).map(|()| true)
 }
 
 /// The same for the config that Vite resolved.
@@ -3896,19 +3867,14 @@ fn push_test_settings(
     forward: &mut Vec<String>,
     env: &mut Vec<(&'static str, String)>,
 ) -> Result<(), String> {
-    let config = find_config(cwd, forced);
-    let source = config
-        .as_ref()
-        .and_then(|c| Some((c, c.source.as_deref()?)));
-    let vitest = source.filter(|(c, path)| forced_jest_default(path, &c.text).is_none());
-    let Some((config, path)) = vitest else {
+    let Some(config) = find_config(cwd, forced) else {
         return Ok(());
     };
     let given = |key: &str| {
         let mut flags = forward.iter().filter_map(|flag| flag.split('=').next());
         flags.any(|flag| setting_flags(key).contains(&flag))
     };
-    let settings = crate::test_settings::read(&config.text, path, given)?;
+    let settings = crate::test_settings::read(&config.test(), given)?;
     let allow_only = settings.allow_only.map(|allow| match allow {
         true => "--allowOnly",
         false => "--no-allowOnly",
@@ -3922,10 +3888,6 @@ fn push_test_settings(
         env.push((crate::cli::NAME_ENV, source));
         env.push((crate::cli::NAME_FLAGS_ENV, flags));
     }
-    settings
-        .notes
-        .into_iter()
-        .for_each(|note| push_note(env, note));
     if !settings.runtime.is_empty() {
         let runtime = serde_json::Value::from(settings.runtime);
         env.push((crate::test_settings::RUNTIME_ENV, runtime.to_string()));
@@ -3954,11 +3916,8 @@ fn push_tags_env(
     let Some(config) = find_config(cwd, forced) else {
         return Ok(());
     };
-    let path = config
-        .source
-        .as_deref()
-        .unwrap_or(Path::new("vitest.config.ts"));
-    push_tags(crate::tags_config::read(&config.text, path)?, forward, env)
+    let tags = crate::tags_config::read(std::iter::once(&*config.test()))?;
+    push_tags(tags, forward, env)
 }
 
 const STRICT_FLAGS: [&str; 4] = [
@@ -4172,7 +4131,7 @@ fn no_files_message(code: i32, files: &[String], cwd: &Path, forced: Option<&Pat
     if !files.is_empty() {
         msg.push_str(&format!("filter: {}\n", files.join(", ")));
     }
-    let pats = vitest_patterns(cwd, forced).ok().flatten();
+    let pats = vitest_patterns(cwd, forced);
     let list =
         |l: Option<&Vec<String>>, default: &str| l.map_or(default.to_string(), |l| l.join(", "));
     let include = list(

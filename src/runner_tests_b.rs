@@ -1827,59 +1827,6 @@ fn isolation_distinguishes_app_dependencies_builtins_and_mocks() {
 }
 
 #[test]
-fn inline_vitest_projects_merge_each_test_config() {
-    let source = r#"{clearMocks:false,setupFiles:['./setup.js'],projects:[{test:{name:'one',clearMocks:true}},{extends:false,test:{name:'two'}},{}]}"#;
-    let config = Arc::new(RunConfig {
-        dir: PathBuf::from("/project"),
-        text: format!("export default {{test:{source}}}"),
-        jest: false,
-        allow_nested_jest: false,
-        reuse: std::sync::OnceLock::new(),
-    });
-    let projects = parse_vitest_projects(&config, source).unwrap();
-    assert_eq!(projects.len(), 3);
-    let first = projects[0].0.as_ref().unwrap();
-    assert_eq!(
-        config_string_value(&first.text, "name").as_deref(),
-        Some("one")
-    );
-    assert!(config_is_true(&first.text, "clearMocks"));
-    assert_eq!(
-        config_string_list(&first.text, "setupFiles"),
-        ["./setup.js"]
-    );
-    assert!(config_string_list(&projects[1].0.as_ref().unwrap().text, "setupFiles").is_empty());
-    assert!(!projects[2].0.as_ref().unwrap().text.contains("projects"));
-}
-#[test]
-fn inline_vitest_projects_reject_unreadable_shapes() {
-    let config = Arc::new(RunConfig {
-        dir: PathBuf::from("/project"),
-        text: String::new(),
-        jest: false,
-        allow_nested_jest: false,
-        reuse: std::sync::OnceLock::new(),
-    });
-    for source in [
-        "{projects: 42}",
-        "{projects:[...others]}",
-        "{projects:[,]}",
-        "{projects:['./file.js']}",
-        "{projects:[{...other}]}",
-        "{projects:[{test:42}]}",
-        "{projects:[{[key]:1}]}",
-        "{projects:[{extends: true, test:{...other}}]}",
-        "{",
-    ] {
-        assert!(parse_vitest_projects(&config, source).is_err(), "{source}");
-    }
-    assert_eq!(parse_vitest_projects(&config, "{}").unwrap().len(), 1);
-    assert!(parse_vitest_projects(&config, "{projects:[]}")
-        .unwrap()
-        .is_empty());
-}
-
-#[test]
 fn malformed_isolation_settings_do_not_enable_reuse() {
     assert!(!isolate_false_config(
         "export default {test:{isolate:false ???}}"

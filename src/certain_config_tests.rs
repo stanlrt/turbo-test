@@ -36,6 +36,14 @@ fn every_other_form_is_a_doubt() {
         ("dir: resolve(__dirname, 'a')", "dir"),
         ("root: 'src'", "root"),
         ("projects: []", "projects"),
+        ("include: 'a'", "include"),
+        ("exclude: null", "exclude"),
+        ("include: ['a', /b/]", "include"),
+        ("exclude: [1]", "exclude"),
+        ("includeSource: 'a'", "includeSource"),
+        ("bail: 1, bail: 2", "bail"),
+        ("timeout: Infinity", "timeout"),
+        ("dir: undefined", "dir"),
         ("workspace: 'a.ts'", "projects"),
         ("env: { A: a }", "env"),
         ("env: { ...process.env }", "env"),
@@ -75,6 +83,9 @@ fn a_config_that_is_no_literal_can_have_any_setting() {
     ] {
         assert_eq!(settings(source), [""], "{source}");
     }
+    let own = "import { dirname, resolve } from 'node:path'\nconst __dirname = dirname('/a/b')
+export default { test: { dir: resolve(__dirname, 'c') } }";
+    assert_eq!(settings(own), ["dir"]);
     assert_eq!(
         settings("export default { root: './src', test: {} }"),
         ["root"]

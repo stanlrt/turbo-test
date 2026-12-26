@@ -2288,7 +2288,10 @@ fn isolate_false_config(source: &str) -> bool {
     else {
         return false;
     };
-    let object = project_test_object(&expression).expect("parsed object literal retains its kind");
+    let oxc_ast::ast::Expression::ObjectExpression(object) = expression.without_parentheses()
+    else {
+        return false;
+    };
     object.properties.iter().filter_map(|property|property.as_property()).any(|property| {
         property.key.static_name().as_deref()==Some("isolate") && matches!(property.value.without_parentheses(),oxc_ast::ast::Expression::BooleanLiteral(value) if !value.value)
     })
@@ -3170,7 +3173,7 @@ pub(crate) fn configure_run_config(env: &[(&str, String)]) -> Result<(), String>
     config.allow_nested_jest = env
         .iter()
         .any(|(key, value)| *key == "TURBO_RUN_CONFIG_NESTED_JEST" && value == "1");
-    if !jest && crate::test_settings::globals_off(&config.text, Path::new(path)) {
+    if !jest && crate::config_text::test(&config.text, Path::new(path))["globals"] == false {
         let _ = GLOBALS_OFF.set(());
     }
     let _ = SELECTED_RUN_CONFIG.set(Arc::new(config));
@@ -3205,14 +3208,8 @@ fn load_run_config(path: &Path, jest: bool) -> Result<RunConfig, String> {
     })
 }
 
-static ACTIVE_PROJECT: std::sync::RwLock<Option<Arc<RunConfig>>> = std::sync::RwLock::new(None);
-
 fn selected_run_config() -> Option<Arc<RunConfig>> {
-    ACTIVE_PROJECT
-        .read()
-        .expect("project config lock")
-        .clone()
-        .or_else(|| SELECTED_RUN_CONFIG.get().map(Arc::clone))
+    SELECTED_RUN_CONFIG.get().map(Arc::clone)
 }
 
 fn selected_run_config_for(start: &Path) -> Option<Arc<RunConfig>> {
@@ -3237,135 +3234,6 @@ fn run_config_for_start(config: Arc<RunConfig>, start: &Path) -> Arc<RunConfig> 
         }
     }
     config
-}
-
-#[derive(Clone)]
-pub(crate) struct VitestProject(Option<Arc<RunConfig>>);
-pub(crate) fn activate_vitest_project(project: &VitestProject) {
-    *ACTIVE_PROJECT.write().expect("project config lock") = project.0.clone();
-}
-pub(crate) fn vitest_projects() -> Result<Vec<VitestProject>, String> {
-    let Some(config) = SELECTED_RUN_CONFIG.get().filter(|config| !config.jest) else {
-        return Ok(vec![VitestProject(None)]);
-    };
-    let Some(test) = config_object_literal(&config.text, "test") else {
-        return Ok(vec![VitestProject(None)]);
-    };
-    parse_vitest_projects(config, &test)
-}
-fn project_fields(
-    object: &oxc_ast::ast::ObjectExpression<'_>,
-    source: &str,
-) -> Result<std::collections::BTreeMap<String, String>, String> {
-    use oxc_span::GetSpan;
-    object
-        .properties
-        .iter()
-        .map(|property| {
-            let property = property
-                .as_property()
-                .ok_or("Project config spreads must be resolved before use")?;
-            let name = property
-                .key
-                .static_name()
-                .ok_or("Project config keys must be static")?
-                .to_string();
-            let span = property.value.span();
-            Ok((
-                name,
-                source[span.start as usize..span.end as usize].to_string(),
-            ))
-        })
-        .collect()
-}
-fn project_test_object<'a>(
-    expression: &'a oxc_ast::ast::Expression<'a>,
-) -> Result<&'a oxc_ast::ast::ObjectExpression<'a>, String> {
-    match expression.without_parentheses() {
-        oxc_ast::ast::Expression::ObjectExpression(object) => Ok(object),
-        _ => Err("Inline project config must be an object literal".into()),
-    }
-}
-fn parse_vitest_projects(
-    config: &Arc<RunConfig>,
-    test: &str,
-) -> Result<Vec<VitestProject>, String> {
-    let allocator = oxc_allocator::Allocator::default();
-    let source = format!("({test})");
-    let parsed = oxc_parser::Parser::new(&allocator, &source, oxc_span::SourceType::ts())
-        .parse_expression()
-        .map_err(|errors| format!("Invalid project config: {errors:?}"))?;
-    let object = project_test_object(&parsed)?;
-    let Some(projects) = object
-        .properties
-        .iter()
-        .filter_map(|property| property.as_property())
-        .find(|property| property.key.static_name().as_deref() == Some("projects"))
-    else {
-        return Ok(vec![VitestProject(None)]);
-    };
-    let oxc_ast::ast::Expression::ArrayExpression(projects) = projects.value.without_parentheses()
-    else {
-        return Err("test.projects must be an array".into());
-    };
-    projects
-        .elements
-        .iter()
-        .map(|element| {
-            let expression = element
-                .as_expression()
-                .ok_or("Project entries cannot be spreads or holes")?;
-            inline_vitest_project(config, object, expression, &source)
-        })
-        .collect()
-}
-fn inherited_project_fields(
-    root: &oxc_ast::ast::ObjectExpression<'_>,
-    fields: &std::collections::BTreeMap<String, String>,
-    source: &str,
-) -> Result<std::collections::BTreeMap<String, String>, String> {
-    if fields.get("extends").is_some_and(|value| value == "false") {
-        Ok(std::collections::BTreeMap::new())
-    } else {
-        project_fields(root, source)
-    }
-}
-fn replace_project_test_config(config: &RunConfig, fields: &str) -> String {
-    let replacement = format!("{{{fields}}}");
-    let test = config_object_literal(&config.text, "test")
-        .expect("inline projects come from a test object literal");
-    config.text.replacen(&test, &replacement, 1)
-}
-fn inline_vitest_project(
-    config: &Arc<RunConfig>,
-    root: &oxc_ast::ast::ObjectExpression<'_>,
-    expression: &oxc_ast::ast::Expression<'_>,
-    source: &str,
-) -> Result<VitestProject, String> {
-    let object = project_test_object(expression)?;
-    let fields = project_fields(object, source)?;
-    let mut test = inherited_project_fields(root, &fields, source)?;
-    test.remove("projects");
-    if let Some(value) = object
-        .properties
-        .iter()
-        .filter_map(|property| property.as_property())
-        .find(|property| property.key.static_name().as_deref() == Some("test"))
-    {
-        test.extend(project_fields(project_test_object(&value.value)?, source)?);
-    }
-    let fields = test
-        .into_iter()
-        .map(|(key, value)| format!("{}:{value}", json_string(&key)))
-        .collect::<Vec<_>>()
-        .join(",");
-    Ok(VitestProject(Some(Arc::new(RunConfig {
-        dir: config.dir.clone(),
-        text: replace_project_test_config(config, &fields),
-        jest: false,
-        allow_nested_jest: false,
-        reuse: std::sync::OnceLock::new(),
-    }))))
 }
 
 fn nearest_jest_config(start: &Path) -> Option<Arc<RunConfig>> {

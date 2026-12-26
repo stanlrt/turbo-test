@@ -513,13 +513,13 @@ fn vitest_coverage_config() {
 #[test]
 fn vitest_patterns_config() {
     let t = Tmp::new("pats");
-    assert!(vitest_patterns(&t.0, None).unwrap().is_none());
+    assert!(vitest_patterns(&t.0, None).is_none());
     t.file(
         "vitest.config.ts",
         "export default { test: { exclude: ['a'] } }",
     );
     // no include → the default one (None)
-    let p = vitest_patterns(&t.0, None).unwrap().unwrap();
+    let p = vitest_patterns(&t.0, None).unwrap();
     assert_eq!(
         (p.root, p.include, p.exclude),
         (t.0.clone(), None, Some(vec!["a".to_string()]))
@@ -528,7 +528,7 @@ fn vitest_patterns_config() {
         "vitest.config.ts",
         "export default { test: { include: ['a/**'] } }",
     );
-    let p = vitest_patterns(&t.0, None).unwrap().unwrap();
+    let p = vitest_patterns(&t.0, None).unwrap();
     assert_eq!(
         (p.root, p.include, p.exclude),
         (t.0.clone(), Some(vec!["a/**".to_string()]), None)
@@ -1237,56 +1237,13 @@ fn plan_forwards_the_config_tags_to_the_runner_env() {
     let p = run_plan(&t, &["--root", "proj"]);
     assert_eq!(
         env_of(&p, "TURBO_TEST_TAGS"),
-        Some(r#"[{"name":"db","retry":2.0}]"#)
+        Some(r#"[{"name":"db","retry":2}]"#)
     );
     assert_eq!(env_of(&p, "TURBO_TEST_TAGS_FILTER"), Some("db\u{1f}!slow"));
     assert_eq!(env_of(&p, "TURBO_TEST_STRICT_TAGS"), Some("0"));
-    // definitions and a strictness that cannot be read go to the runtime; a filter stops the plan,
-    // unless the command line has its own
-    let t = Tmp::new("plan-tags-fault");
+    // (a value of another type is an error)
+    let t = Tmp::new("plan-tags-type");
     t.file("a.test.ts", T);
-    t.file(
-        "vitest.config.ts",
-        "export default { test: { tags: base } }",
-    );
-    let p = run_plan(&t, &[]);
-    assert!(env_of(&p, "TURBO_TEST_TAGS_FAULT")
-        .unwrap()
-        .starts_with("vitest.config.ts:1:32 is code"));
-    let write = |setting: &str| {
-        let config = format!("export default {{ test: {{ {setting}: base }} }}");
-        t.file("vitest.config.ts", &config);
-    };
-    write("tagsFilter");
-    let p = run_plan(&t, &[]);
-    assert_eq!(p.outcome, Err(1));
-    let start = "turbo-test: cannot read test.tagsFilter from the config: vitest.config.ts:1:";
-    assert!(p.messages[0].starts_with(start), "{:?}", p.messages);
-    assert!(
-        p.messages[0].contains("Pass --tagsFilter "),
-        "{:?}",
-        p.messages
-    );
-    for flag in ["--tagsFilter=a", "--tags-filter=a"] {
-        assert_ne!(run_plan(&t, &[flag]).outcome, Err(1), "{flag}");
-    }
-    write("strictTags");
-    let p = run_plan(&t, &[]);
-    assert_ne!(p.outcome, Err(1));
-    let fault = env_of(&p, "TURBO_TEST_TAGS_FAULT").unwrap();
-    assert!(
-        fault.starts_with("test.strictTags: vitest.config.ts:1:"),
-        "{fault}"
-    );
-    for flag in [
-        "--strictTags",
-        "--strict-tags=false",
-        "--no-strictTags",
-        "--no-strict-tags",
-    ] {
-        let p = run_plan(&t, &[flag]);
-        assert_eq!(env_of(&p, "TURBO_TEST_TAGS_FAULT"), None, "{flag}");
-    }
     t.file(
         "vitest.config.ts",
         "export default { test: { tagsFilter: 'db' } }",

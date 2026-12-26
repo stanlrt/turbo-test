@@ -141,7 +141,7 @@ fn doubts(args: &[String], flags: &Flags, cwd: &Path) -> Vec<Doubt> {
     // the folder of the tests is the root of the run, and `--dir` leaves the config as it is
     let other = |setting: &str| Doubt {
         setting: setting.into(),
-        place: crate::config_export::place("", &path, 0),
+        place: crate::certain_config::place("", &path, 0),
     };
     if config.dir != root {
         doubts.push(other("root"));

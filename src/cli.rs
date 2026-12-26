@@ -2516,48 +2516,24 @@ fn run_prepared(opts: Options) -> i32 {
         &files,
         std::env::var_os("TURBO_ROOT").map(PathBuf::from).as_deref(),
     );
-    let projects = match runner::vitest_projects() {
-        Ok(projects) => projects,
-        Err(error) => {
-            eprintln!("{error}");
-            return 1;
-        }
-    };
     let seed = crate::test_settings::shuffle_seed();
     let live = human.map(|kind| start_live(kind, colors, seed.as_deref()));
     let quiet_seed = seed.filter(|_| live.is_none());
     write_stderr(&quiet_seed.map_or_else(String::new, |it| {
         format!("Running tests with seed \"{it}\"\n")
     }));
-    let mut all_files = Vec::new();
-    let mut res = Vec::new();
-    let mut teardown_failed = false;
-    for project in &projects {
-        runner::activate_vitest_project(project);
-        let reports = Reports {
-            checkpoint: JsonCheckpoint::new(&opts, &files, start_ms),
-            live: live.clone(),
-        };
-        let result = execute_project(&opts, &files, &names, &order, jobs, reports, &history_root);
-        let (mut results, failed) = match result {
-            Ok(result) => result,
-            Err(code) => {
-                crate::vite_host::shutdown();
-                return code;
-            }
-        };
-        results
-            .iter_mut()
-            .for_each(|result| result.idx += all_files.len());
-        all_files.extend(files.iter().cloned());
-        res.extend(results);
-        teardown_failed |= failed;
-    }
-    let files = all_files;
-    let names = display_names(
-        &files,
-        std::env::var_os("TURBO_ROOT").map(PathBuf::from).as_deref(),
-    );
+    let reports = Reports {
+        checkpoint: JsonCheckpoint::new(&opts, &files, start_ms),
+        live: live.clone(),
+    };
+    let result = execute_project(&opts, &files, &names, &order, jobs, reports, &history_root);
+    let (res, teardown_failed) = match result {
+        Ok(result) => result,
+        Err(code) => {
+            crate::vite_host::shutdown();
+            return code;
+        }
+    };
     let wall_ms = wall.elapsed().as_secs_f64() * 1000.0;
     if let Some(live) = live {
         live.finish();
