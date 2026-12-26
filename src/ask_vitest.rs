@@ -77,7 +77,8 @@ pub fn read_config(raw: &[String], cwd: &Path) {
 
 /// Take the settings from the project's Vitest, unless its config is that of an app beside Jest.
 fn ask(doubts: &[Doubt], flags: &Flags, cwd: &Path) {
-    let resolved = crate::vite_host::resolve(cwd, flags.given(true), &host_folder());
+    let ask = || crate::vite_host::resolve(cwd, flags.given(true), &host_folder());
+    let resolved = told_when_slow(ask);
     let is_beside_jest = is_beside_jest(flags, cwd);
     let adopted = resolved.and_then(|path| {
         let is_of_vitest = !is_beside_jest || crate::vite_host::has_test(&path);
@@ -95,6 +96,20 @@ fn ask(doubts: &[Doubt], flags: &Flags, cwd: &Path) {
     }
 }
 
+/// Say what the run waits for when that takes long.
+fn told_when_slow<T>(work: impl FnOnce() -> T) -> T {
+    let (_done, waits) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        let limit = std::time::Duration::from_secs(10);
+        if waits.recv_timeout(limit) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+            eprintln!(
+                "turbo-test: still waiting for the project's own Vitest, which reads the config"
+            );
+        }
+    });
+    work()
+}
+
 fn is_wanted() -> bool {
     std::env::var("TURBO_VITE_HOST").as_deref() == Ok("1") || crate::vite_modules::enabled()
 }
@@ -103,6 +118,7 @@ fn is_wanted() -> bool {
 fn always_ask(args: &[String], flags: &Flags, cwd: &Path) {
     let stop = |error: String| -> ! {
         eprintln!("turbo-test: {error}");
+        crate::vite_host::shutdown();
         std::process::exit(1);
     };
     let (given, out) = (flags.given(false), host_folder());
@@ -112,10 +128,10 @@ fn always_ask(args: &[String], flags: &Flags, cwd: &Path) {
             Err(error) => stop(error),
         }
     }
-    let resolved = match crate::vite_modules::enabled() {
+    let resolved = told_when_slow(|| match crate::vite_modules::enabled() {
         true => crate::vite_host::serve(cwd, given, &out, 1),
         false => crate::vite_host::resolve(cwd, given, &out),
-    };
+    });
     match resolved {
         Ok(path) => {
             take_process_env(&path);

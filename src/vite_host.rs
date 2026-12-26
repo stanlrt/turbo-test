@@ -124,10 +124,11 @@ fn hold_host(folder: &Path, given: Given, script: &Path) -> Result<(Service, Str
     let mut command = host_command(folder, given, script, "--hold");
     let mut service = start_host(&mut command)?;
     if let Ok(config) = read_protocol_line(&mut service.replies) {
-        return match failure(&config) {
-            Some(why) => Err(why),
-            None => Ok((service, config)),
+        let Some(why) = failure(&config) else {
+            return Ok((service, config));
         };
+        end_hosts(vec![service]);
+        return Err(why);
     }
     let status = service
         ._child
@@ -205,9 +206,12 @@ fn spawn_with_pipes(command: &mut Command) -> std::io::Result<(Child, Requests, 
     command
         .arg("--pipes")
         .arg(format!("{},{}", pipes[0], pipes[1]));
-    // SAFETY: fcntl is async-signal-safe, and both ends are open until the child has started.
+    let dies_too = dies_with_this_thread();
+    // SAFETY: fcntl, prctl and getppid are async-signal-safe, and both ends are open until the child has
+    // started.
     unsafe {
         command.pre_exec(move || {
+            dies_too()?;
             pipes
                 .iter()
                 .try_for_each(|fd| match libc::fcntl(*fd, libc::F_SETFD, 0) {
@@ -217,6 +221,36 @@ fn spawn_with_pipes(command: &mut Command) -> std::io::Result<(Child, Requests, 
         });
     }
     Ok((command.spawn()?, Box::new(requests), Box::new(replies)))
+}
+
+/// For the child: end when the runner ends in any way, also while a config never stops. The signal comes at
+/// the end of the thread that starts the child, so only the main thread asks for it. (The host looks at
+/// its parent too, for other systems.)
+#[cfg(target_os = "linux")]
+fn dies_with_this_thread() -> impl Fn() -> std::io::Result<()> + Send + Sync + 'static {
+    let is_main = std::thread::current().name() == Some("main");
+    let runner = std::process::id();
+    move || {
+        // SAFETY: prctl and getppid only read their arguments.
+        let (set, parent) = match is_main {
+            true => unsafe {
+                (
+                    libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM),
+                    libc::getppid(),
+                )
+            },
+            false => return Ok(()),
+        };
+        match set == 0 && parent as u32 == runner {
+            true => Ok(()),
+            false => Err(std::io::ErrorKind::BrokenPipe.into()),
+        }
+    }
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn dies_with_this_thread() -> impl Fn() -> std::io::Result<()> + Send + Sync + 'static {
+    || Ok(())
 }
 
 #[cfg(not(unix))]

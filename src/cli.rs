@@ -2389,7 +2389,10 @@ pub fn main_with_args(raw: Vec<String>) -> i32 {
     let root = crate::launcher::project_folder(&raw);
     crate::esbuild_path::choose_for(&root);
     let args = crate::launcher::prepare(raw);
-    run(parse_args(args, jobs))
+    let code = run(parse_args(args, jobs));
+    // (a run that ends early has not done it)
+    crate::vite_host::shutdown();
+    code
 }
 
 /// Write `bytes` to a stdio stream without panicking on `WouldBlock` (`EAGAIN` when a parent such

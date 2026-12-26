@@ -2471,6 +2471,7 @@ pub fn prepare(raw: Vec<String>) -> Vec<String> {
     crate::perf_profile::stop(t_plan, &crate::perf_profile::LAUNCHER_PLAN, 0);
     if let Err(error) = crate::runner::configure_run_config(&plan.env) {
         eprintln!("turbo-test: {error}");
+        crate::vite_host::shutdown();
         std::process::exit(1);
     }
     for (k, v) in &plan.env {
@@ -2481,7 +2482,10 @@ pub fn prepare(raw: Vec<String>) -> Vec<String> {
     }
     match plan.outcome {
         Ok(argv) => argv,
-        Err(code) => std::process::exit(code),
+        Err(code) => {
+            crate::vite_host::shutdown();
+            std::process::exit(code)
+        }
     }
 }
 

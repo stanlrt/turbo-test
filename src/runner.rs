@@ -13368,6 +13368,7 @@ fn chai_missing(why: &str) -> ! {
          run it through its npm launcher (cli.js), which passes TURBO_CHAI, or set TURBO_CHAI to chai's index.js."
     );
     eprintln!("{msg}");
+    crate::vite_host::shutdown();
     std::process::exit(1);
 }
 

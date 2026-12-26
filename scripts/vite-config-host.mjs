@@ -48,6 +48,15 @@ const tellFailure = (error) => {
   process.exit(1);
 };
 if (rest.includes("--tell-failure")) process.once("uncaughtException", tellFailure);
+// The runner can be killed while the config does not come to an end. Afterwards the requests end, and one
+// that does not end then has the time of a teardown.
+let isResolved = false;
+const runner = process.ppid;
+let withoutRunner = 0;
+const guard = setInterval(() => {
+  if (process.ppid !== runner && (!isResolved || ++withoutRunner > 12)) process.exit(1);
+}, 1000);
+guard.unref?.();
 const rootAt = rest.indexOf("--root");
 // (the `--root` of a run may have a Vitest that the folder of the run has not)
 const find = (name) => require.resolve(name, { paths: [cwd, ...(rootAt < 0 ? [] : [rest[rootAt + 1]])] });
@@ -296,6 +305,7 @@ try {
     await clearCaches();
   } else if (workerOnly) {
     tell({ ready: true });
+    isResolved = true;
     await serveTransforms(vitest);
   } else {
     if (vitest.projects.some((project) => !project.config.globals)) await readProjects();
@@ -315,6 +325,9 @@ try {
     if (!serve && !hold) process.stdout.write(JSON.stringify(config, null, 1));
     else tell(config);
     process.off("uncaughtException", tellFailure);
+    isResolved = true;
+    // (the system sends it when the runner has ended; the requests end too, and the hooks and teardowns run)
+    process.on("SIGTERM", () => {});
     if (serve) await serveTransforms(vitest);
     if (hold) await answer(globalHandlers(vitest, requests));
   }

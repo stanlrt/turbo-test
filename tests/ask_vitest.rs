@@ -493,3 +493,76 @@ export default { test: { include } }\n";
         assert_eq!(files(&p, &run), ["a.test.ts"], "{flags:?}: {}", run.all());
     }
 }
+
+/// The host's folders that are left.
+fn left(p: &Project) -> Vec<String> {
+    let entries = std::fs::read_dir(p.dir.join(".tt-cache"));
+    let entries = entries.into_iter().flatten().flatten();
+    let names = entries.map(|it| it.file_name().to_string_lossy().into_owned());
+    names
+        .filter(|name| name.starts_with("vite-host-"))
+        .collect()
+}
+
+#[test]
+fn nothing_of_the_host_is_left() {
+    let include =
+        |glob: &str| format!("export default () => ({{ test: {{ include: ['{glob}'] }} }})\n");
+    let failing = "import { it } from 'vitest'\nit('x', () => { throw new Error('x') })\n";
+    for (name, config, flags, code) in [
+        ("none", include("none"), &[][..], 1),
+        (
+            "fails",
+            "throw new Error('no config')\n".to_string(),
+            &[],
+            1,
+        ),
+        ("bail", include("*.test.ts"), &["--bail", "1"], 1),
+        ("root", include("x"), &["--root", "missing"], 1),
+        ("flag", include("*.test.ts"), &["--exclude", "x"], 1),
+    ] {
+        let tree = [("a.test.ts", failing), ("b.test.ts", failing)];
+        let p = project(&format!("left-{name}"), &config, &tree);
+        let run = run(&p, flags, &[]);
+        assert_eq!(run.code, Some(code), "{name}: {}", run.all());
+        assert_eq!(left(&p), [""; 0], "{name}: {}", run.all());
+    }
+}
+
+/// The config never comes to an end, and the runner is killed.
+#[test]
+#[cfg(target_os = "linux")]
+fn the_host_ends_with_the_runner() {
+    for (name, code) in [
+        ("loops", "while (true) {}"),
+        (
+            "waits",
+            "await new Promise(() => setInterval(() => {}, 1000))",
+        ),
+    ] {
+        let config = format!(
+            "import {{ writeFileSync }} from 'node:fs'
+writeFileSync('pid', String(process.pid))\n{code}\nexport default () => ({{}})\n"
+        );
+        let p = project(&format!("killed-{name}"), &config, &[("a.test.ts", PASSES)]);
+        let exe = env!("CARGO_BIN_EXE_turbo-test");
+        let mut command = common::command(exe, &p.dir, &[], &[], &[]);
+        let quiet = command
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let mut runner = quiet.spawn().unwrap();
+        let until = |what: &str, is_done: &dyn Fn() -> bool| {
+            let start = std::time::Instant::now();
+            while !is_done() {
+                assert!(start.elapsed().as_secs() < 20, "{name}: {what}");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        };
+        let pid = || std::fs::read_to_string(p.dir.join("pid")).unwrap_or_default();
+        until("the config runs", &|| !pid().is_empty());
+        runner.kill().unwrap();
+        runner.wait().unwrap();
+        let host = std::path::Path::new("/proc").join(pid());
+        until("the host ends", &|| !host.exists());
+    }
+}
