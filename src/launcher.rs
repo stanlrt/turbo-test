@@ -2836,6 +2836,9 @@ fn find_tests(
     let error = |error: String| format!("turbo-test: {error}");
     if let Some(resolved) = crate::resolved_config::active() {
         push_opts_env(opts, proc_cwd, env);
+        // (`--config` names the only config: one of Jest beside it does not count)
+        let nested = u8::from(forced.is_none()).to_string();
+        env.push(("TURBO_RUN_CONFIG_NESTED_JEST", nested));
         return apply_resolved(resolved, forward, env).map_err(error);
     }
     let covered = push_config_literals(cwd, forced, forward, env)?;

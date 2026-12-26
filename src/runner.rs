@@ -3153,12 +3153,16 @@ pub(crate) fn configure_run_config(env: &[(&str, String)]) -> Result<(), String>
         let metadata = parse_global_selection(value)?;
         let _ = GLOBAL_SELECTION.set(metadata);
     }
+    let nested_jest = env
+        .iter()
+        .find(|(key, _)| *key == "TURBO_RUN_CONFIG_NESTED_JEST")
+        .map(|(_, value)| value == "1");
     if let Some((_, dir)) = env.iter().find(|(key, _)| *key == "TURBO_RUN_CONFIG_EMPTY") {
         let _ = SELECTED_RUN_CONFIG.set(Arc::new(RunConfig {
             dir: dir.into(),
             text: String::new(),
             jest: false,
-            allow_nested_jest: true,
+            allow_nested_jest: nested_jest.unwrap_or(true),
             reuse: std::sync::OnceLock::new(),
         }));
         return Ok(());
@@ -3170,9 +3174,7 @@ pub(crate) fn configure_run_config(env: &[(&str, String)]) -> Result<(), String>
         .iter()
         .any(|(key, value)| *key == "TURBO_RUN_CONFIG_KIND" && value == "jest");
     let mut config = load_run_config(Path::new(path), jest)?;
-    config.allow_nested_jest = env
-        .iter()
-        .any(|(key, value)| *key == "TURBO_RUN_CONFIG_NESTED_JEST" && value == "1");
+    config.allow_nested_jest = nested_jest == Some(true);
     if !jest && crate::config_text::test(&config.text, Path::new(path))["globals"] == false {
         let _ = GLOBALS_OFF.set(());
     }

@@ -646,7 +646,7 @@ fn explicit_framework_config_controls_dependency_export_conditions() {
         (
             "vitest",
             "import",
-            "export default { test: { environment: 'node' } };",
+            "module.exports = { test: { environment: 'node' } };",
         ),
         (
             "jest-dom",
