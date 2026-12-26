@@ -5,7 +5,7 @@
 //
 // Usage: node vite-config-host.mjs <folder> [--root <folder>] [--config <file>] [--mode <name>] [vitest CLI filters...]
 import { createRequire } from "node:module";
-import { createReadStream, writeSync } from "node:fs";
+import { createReadStream, readFileSync, writeSync } from "node:fs";
 import { Socket } from "node:net";
 import { pathToFileURL } from "node:url";
 import { dirname, resolve } from "node:path";
@@ -111,22 +111,37 @@ const serialiseDefines = ({ defines, serializedDefines }) =>
   [serializedDefines, ...Object.entries(defines ?? {}).map(([key, value]) => `globalThis[${JSON.stringify(key)}] = ${literal(value)};`)].filter(Boolean).join("\n");
 
 // `globals: false` is Vitest's default, and the runner has the globals all the same, unless a config
-// asks for `false`. The resolved options do not tell: this keeps what the root config says. (A project
-// with a config file of its own is not known.)
-let rootGlobals;
+// asks for `false`. The resolved options do not tell: this keeps what the root config says.
+let rootTest = {};
 const globalsListener = {
   name: "vitest:turbo-test-globals",
   api: { vitest: { ignoreFsModuleCache: true } },
-  config: { order: "pre", handler: (config) => void (rootGlobals = config.test?.globals) },
+  config: { order: "pre", handler: (config) => void (rootTest = { ...config.test }) },
 };
+// The projects as the config has them, a function by what it returns, and the config files of the others.
+let written = [];
+const ownFiles = new Map();
+async function readProjects() {
+  const from = { command: "serve", mode: vitest.vite?.config.mode ?? "test", isSsrBuild: false, isPreview: false };
+  const declared = vitest.config.projects ?? [];
+  written = await Promise.all(declared.map((entry) => (typeof entry === "function" ? entry(from) : entry)));
+  // (it is evaluated a second time, so only one that has the word)
+  const isOpen = ({ config, vite: { config: { configFile } } }) => !config.globals && configFile && readFileSync(configFile, "utf8").includes("globals");
+  if (!declared.some((entry) => typeof entry === "string")) return;
+  const { loadConfigFromFile } = await import(pathToFileURL(createRequire(find("vitest/package.json")).resolve("vite")).href);
+  for (const project of vitest.projects.filter(isOpen)) {
+    const loaded = await loadConfigFromFile(from, project.vite.config.configFile, undefined, "silent").catch(() => undefined);
+    ownFiles.set(project.name, loaded?.config);
+  }
+}
 function isGlobalsOff({ name, config }) {
   if (config.globals) return false;
   const declared = vitest.config.projects;
-  if (!declared) return rootGlobals === false;
+  if (!declared) return rootTest.globals === false;
   const labelOf = ({ test }, index) => (typeof test?.name === "string" ? test.name : test?.name?.label) || String(index);
-  const own = declared.find((entry, index) => typeof entry === "object" && labelOf(entry, index) === name);
-  if (!own) return false;
-  return (own.test?.globals ?? (own.extends === undefined || own.extends === true ? rootGlobals : undefined)) === false;
+  const own = written.find((entry, index) => typeof entry === "object" && labelOf(entry, index) === name);
+  if (!own) return ownFiles.get(name)?.test?.globals === false;
+  return (own.test?.globals ?? (own.extends === undefined || own.extends === true ? rootTest.globals : undefined)) === false;
 }
 
 // `resolveSnapshotPath` is a function of the root config: the runner gets the path of each file
@@ -278,6 +293,7 @@ try {
     tell({ ready: true });
     await serveTransforms(vitest);
   } else {
+    if (vitest.projects.some((project) => !project.config.globals)) await readProjects();
     const specs = await vitest.globTestSpecifications(filters.length ? filters : undefined);
     const byProject = new Map();
     for (const spec of specs) {

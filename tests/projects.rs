@@ -262,3 +262,26 @@ exclude:  z
 ";
     assert!(run.all().contains(shown), "{}", run.all());
 }
+
+#[test]
+fn globals_false_is_an_option_of_each_kind_of_project() {
+    let config = "export default { test: { projects: [
+  () => ({ test: { name: 'function', include: ['a.test.ts'], globals: false } }), './pk/*'] } }\n";
+    let own = |globals: bool| format!("export default {{ test: {{ globals: {globals} }} }}\n");
+    let test = "import { it as own } from 'vitest'\nown(typeof globalThis.it, () => {})\n";
+    let (off, on) = (own(false), own(true));
+    let files = [
+        ("a.test.ts", test),
+        ("pk/x/x.test.ts", test),
+        ("pk/x/vitest.config.ts", &off),
+        ("pk/y/y.test.ts", test),
+        ("pk/y/vitest.config.ts", &on),
+    ];
+    let p = project("globals", config, &files);
+    let expected = [
+        "a.test.ts: undefined=passed",
+        "x.test.ts: undefined=passed",
+        "y.test.ts: function=passed",
+    ];
+    check(&p, 0, &expected);
+}
