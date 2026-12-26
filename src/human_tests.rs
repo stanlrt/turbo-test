@@ -87,7 +87,7 @@ fn render(kind: Kind, res: &[FileResult], run: &Run) -> (String, String) {
         ready: |_, _| false,
     };
     let live = crate::live_report::Live::new(kind, run.colors, output);
-    live.banner(run.root);
+    live.banner(run.root, None);
     for r in res {
         crate::live_report::begin_file(Some(&live), &run.names[r.idx]);
         crate::live_report::end_file(r);

@@ -163,3 +163,22 @@ fn a_setting_can_be_inside_another() {
     let error = test("sequence: { hooks: order() }").unwrap_err();
     assert!(error.contains("cannot read test.sequence.hooks from the config"));
 }
+
+#[test]
+fn shuffle_is_a_boolean_or_an_object_and_a_seed_is_always_known() {
+    let seeded = serde_json::json!({ "sequenceShuffle": true, "sequenceSeed": 3.0 });
+    let none = serde_json::json!({});
+    for (options, expected) in [
+        ("shuffle: true, seed: 3", &seeded),
+        ("shuffle: { tests: true }, seed: 3", &seeded),
+        ("shuffle: { files: true }, seed: 3", &none),
+        ("shuffle: false, seed: 3", &none),
+    ] {
+        let read = runtime(&format!("sequence: {{ {options} }}"));
+        assert_eq!(&read, expected, "{options}");
+    }
+    let seed = runtime("sequence: { shuffle: true, seed: Date.now() }")["sequenceSeed"].as_f64();
+    assert!(seed > Some(1.7e12));
+    let error = test("sequence: { shuffle: random() }").unwrap_err();
+    assert!(error.contains("cannot read test.sequence.shuffle from the config"));
+}

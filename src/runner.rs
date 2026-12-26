@@ -2530,6 +2530,10 @@ fn push_test_settings(raw: &serde_json::Value, parts: &mut Vec<String>) {
     if let Some(hooks) = raw["sequence"]["hooks"].as_str() {
         parts.push(format!("sequenceHooks: {}", json_string(hooks)));
     }
+    if raw["sequence"]["shuffle"] == true {
+        let seed = &raw["sequence"]["seed"];
+        parts.push(format!("sequenceShuffle: true, sequenceSeed: {seed}"));
+    }
     if raw["sequence"]["concurrent"] == true {
         parts.push("sequenceConcurrent: true".into());
     }

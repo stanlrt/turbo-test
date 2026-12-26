@@ -12206,13 +12206,31 @@ function __suiteAfterAllSteps(baCleanups, st) {
   if (!st.ancestors.length) steps.push(() => null);
   return steps;
 }
+// vitest's `shuffle`: the same order for the same seed
+function __shuffle(list, seed) {
+  for (let left = list.length; left; seed++) {
+    const x = Math.sin(seed) * 1e4;
+    const at = Math.floor((x - Math.floor(x)) * left--);
+    [list[left], list[at]] = [list[at], list[left]];
+  }
+  return list;
+}
+// `sequence.shuffle` of the config or `shuffle` of a describe: the tests of a suite and its
+// describes, each group in a random order
+function __randomOrder(group, suite) {
+  if (!(suite.opts?.shuffle ?? __configSetting('sequenceShuffle'))) return group;
+  __tt.outOfOrder = true;
+  const seed = __configSetting('sequenceSeed') ?? __loop.realNow();
+  const groups = [group.filter((t) => t.suite), group.filter((t) => !t.suite)];
+  return __shuffle(groups, seed).flatMap((tasks) => __shuffle(tasks, seed));
+}
 // Per-child thunk for each task inside a suite body. A sync generator (not an async helper) is
 // what keeps __runSuiteBody's microtask ticks identical to vitest's: each `await run()` awaits the
 // direct promise of __runConcurrent/__vtChild without an extra async wrapper to resolve first.
 function* __suiteItems(tasks, st) {
   for (const group of __partition(tasks)) {
     if (group[0].concurrent === true) yield () => __runConcurrent(group, st);
-    else for (const t of group) yield () => __vtChild(t, () => __suiteChild(t, st));
+    else for (const t of __randomOrder(group, st.suite)) yield () => __vtChild(t, () => __suiteChild(t, st));
   }
 }
 // sync bookkeeping helpers for the beforeAll/afterAll error paths (sync keeps microtask count)
@@ -12278,7 +12296,7 @@ function __partition(tasks) {
 // end of the file.
 async function __runConcurrent(group, st) {
   const limit = __limitConcurrency(__maxConcurrency());
-  __tt.concurrent = true;
+  __tt.outOfOrder = true;
   const failed = await Promise.all(group.map((t) => limit(() => __vtChild(t, () => __suiteChild(t, st)))));
   return failed.some(Boolean);
 }
@@ -12379,11 +12397,11 @@ globalThis.__tt = {
     // `.only` task fails in place, as vitest's `checkAllowOnly` (turbo-test#76).
     if (this.hasOnly) __interpretOnly(root, false, __onlyForbidden());
     const waited = __loop.waited;
-    this.concurrent = false;
+    this.outOfOrder = false;
     await runSuite(root, [], summary);
     await __settleLeftFiles();
-    // concurrent tests finish out of order: the reports list them as declared (vitest's tree)
-    if (this.concurrent) summary.tests.sort((a, b) => a.seq - b.seq);
+    // the reports list the tests as declared (vitest's tree)
+    if (this.outOfOrder) summary.tests.sort((a, b) => a.seq - b.seq);
     summary.waited_ms = __loop.waited - waited;
     summary.snapshot = __snapFinish(summary.skippedNames);
     summary.logs = __ttFileLogs.map((l) => [l[0], l[3], l[1]]);

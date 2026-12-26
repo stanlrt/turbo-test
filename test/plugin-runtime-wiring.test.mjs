@@ -41,7 +41,7 @@ function runtime(options = {}) {
       summary.tests = [{ seq: 2 }, { seq: 1 }];
       summary.skippedNames = ['skipped'];
       state.__loop.waited += 5;
-      state.__tt.concurrent = options.concurrent;
+      state.__tt.outOfOrder = options.concurrent;
     },
   };
   const context = vm.createContext(state);

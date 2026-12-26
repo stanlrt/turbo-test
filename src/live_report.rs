@@ -181,8 +181,8 @@ impl Live {
         })
     }
 
-    pub(crate) fn banner(&self, root: &Path) {
-        self.send(false, human::banner(&self.colors, root));
+    pub(crate) fn banner(&self, root: &Path, seed: Option<&str>) {
+        self.send(false, human::banner(&self.colors, root, seed));
         self.settle();
     }
 

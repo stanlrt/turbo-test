@@ -44,6 +44,28 @@ pub fn read(text: &str, path: &Path, given: impl Fn(&str) -> bool) -> Result<Set
     })
 }
 
+/// The seed of the run, when the config has the tests in a random order.
+pub fn shuffle_seed() -> Option<String> {
+    let parsed = || {
+        let settings = std::env::var(RUNTIME_ENV).ok()?;
+        let settings: serde_json::Value = serde_json::from_str(&settings).ok()?;
+        settings["sequenceSeed"].as_f64()
+    };
+    let resolved = |config: &crate::resolved_config::Resolved| {
+        let mut sequences = config.projects.iter().map(|it| &it.raw["sequence"]);
+        sequences.find(|it| it["shuffle"] == true)?["seed"].as_f64()
+    };
+    let config = crate::resolved_config::active();
+    let seed = config.map_or_else(parsed, resolved);
+    seed.map(|seed| seed.to_string())
+}
+
+/// Milliseconds since 1970: Vitest's seed when the config has none.
+fn seed_of_now() -> serde_json::Value {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    (now.unwrap_or_default().as_millis() as u64).into()
+}
+
 /// Whether `test.globals` is `false`; a value that cannot be read is not.
 pub fn globals_off(text: &str, path: &Path) -> bool {
     let is_off = |reader: &Reader| {
@@ -166,16 +188,44 @@ impl<'a> Reader<'_, 'a> {
     ) -> Result<(), String> {
         let number = |value| literal_json(value).filter(serde_json::Value::is_number);
         let text = |value| string_value(value).map(serde_json::Value::from);
+        let repeats = self.read("repeats", VITE_READS, number)?;
+        let hooks = self.read("sequence.hooks", VITE_READS, text)?;
+        let shuffle = self.shuffle()?;
         let settings = [
-            ("repeats", self.read("repeats", VITE_READS, number)?),
-            (
-                "sequenceHooks",
-                self.read("sequence.hooks", VITE_READS, text)?,
-            ),
+            ("repeats", repeats),
+            ("sequenceHooks", hooks),
+            ("sequenceSeed", shuffle.as_ref().map(|_| self.seed())),
+            ("sequenceShuffle", shuffle),
         ];
         let set = settings.into_iter();
         runtime.extend(set.filter_map(|(key, value)| Some((key.to_string(), value?))));
         Ok(())
+    }
+
+    /// `true` when the tests of a file run in a random order.
+    fn shuffle(&self) -> Result<Option<serde_json::Value>, String> {
+        let shuffles = |value| {
+            let of_tests = || {
+                let shuffle = literal_json(value)?;
+                Some(
+                    shuffle
+                        .as_object()?
+                        .get("tests")
+                        .is_some_and(|it| it == true),
+                )
+            };
+            truth(value, self.text).or_else(of_tests)
+        };
+        let shuffle = self.read("sequence.shuffle", VITE_READS, shuffles)?;
+        Ok(shuffle.filter(|shuffle| *shuffle).map(Into::into))
+    }
+
+    /// A seed that is not a literal is one like `Date.now()`: another one does as well.
+    fn seed(&self) -> serde_json::Value {
+        let seed = self.value("sequence.seed").ok().flatten();
+        let known = seed.and_then(literal_json);
+        let known = known.filter(serde_json::Value::is_number);
+        known.unwrap_or_else(seed_of_now)
     }
 
     /// A count that is not a literal is left out: without it a test fails that could pass.

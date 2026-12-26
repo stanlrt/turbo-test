@@ -502,3 +502,54 @@ it('a', () => {})
         }
     }
 }
+
+/// The names of the tests are printed in the order in which they ran.
+const ORDER: &str = "import { afterAll, describe, it } from 'vitest'
+const ran = []
+const add = (name) => it(name, () => { ran.push(name) })
+for (const name of ['a', 'b', 'c', 'd', 'e']) add(name)
+describe('in', () => { for (const name of ['f', 'g', 'h']) add(name) })
+describe('last', () => { add('i') })
+describe('set', { shuffle: false }, () => { for (const name of ['j', 'k', 'l']) add(name) })
+afterAll(() => console.log('ran ' + ran.join('')))
+";
+
+#[test]
+fn sequence_shuffle_of_the_config_runs_the_tests_in_the_order_of_the_seed() {
+    let declared = "ran abcdefghijkl";
+    for (name, shuffle, expected) in [
+        ("shuffle", "shuffle: true, seed: 3", "ran aecdbjklihgf"),
+        (
+            "shuffle-tests",
+            "shuffle: { tests: true }, seed: 8",
+            "ran jklhfgibdeac",
+        ),
+        ("shuffle-off", "shuffle: false, seed: 3", declared),
+    ] {
+        let config = format!("export default {{ test: {{ sequence: {{ {shuffle} }} }} }}\n");
+        let p = project(name, &config, &[("a.test.ts", ORDER)]);
+        for mode in MODES {
+            let json = run(&p, mode, &[], &[]).all();
+            let human = turbo_test(&p.dir, &["--reporter", "default"], &[(mode, "1")]).all();
+            for text in [json, human] {
+                assert!(text.contains(expected), "{mode} {shuffle} {text}");
+                let seed = text.contains("Running tests with seed \"");
+                assert_eq!(seed, expected != declared, "{mode} {shuffle} {text}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_shuffled_run_reports_its_seed_and_lists_the_tests_as_declared() {
+    let config = "export default { test: { sequence: { shuffle: true } } }\n";
+    let p = project("shuffle-seed", config, &[("a.test.ts", ORDER)]);
+    let names = "a.test.ts: a=passed, b=passed, c=passed, d=passed, e=passed, in f=passed, in g=passed, in h=passed, last i=passed, set j=passed, set k=passed, set l=passed";
+    for mode in MODES {
+        let text = run(&p, mode, &[], &[]).all();
+        let seed = text.split("Running tests with seed \"").nth(1).unwrap();
+        let seed: u64 = seed.split('"').next().unwrap().parse().unwrap();
+        assert!(seed > 1_700_000_000_000, "{mode} {seed}");
+        assert_eq!(outcome(&p, mode, &[], &[]).1, [names], "{mode}");
+    }
+}

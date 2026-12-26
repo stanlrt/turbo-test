@@ -2519,7 +2519,11 @@ fn run_prepared(opts: Options) -> i32 {
             return 1;
         }
     };
-    let live = human.map(|kind| start_live(kind, colors));
+    let seed = crate::test_settings::shuffle_seed();
+    let live = human.map(|kind| start_live(kind, colors, seed.as_deref()));
+    if let Some(seed) = seed.filter(|_| live.is_none()) {
+        write_stderr(&format!("Running tests with seed \"{seed}\"\n"));
+    }
     let mut all_files = Vec::new();
     let mut res = Vec::new();
     let mut teardown_failed = false;
@@ -2855,7 +2859,11 @@ fn apply_cli_prelude(opts: &Options) -> Option<i32> {
 }
 
 /// The human reporter `kind`, its banner printed.
-fn start_live(kind: crate::human::Kind, colors: crate::colors::Colors) -> Arc<Live> {
+fn start_live(
+    kind: crate::human::Kind,
+    colors: crate::colors::Colors,
+    seed: Option<&str>,
+) -> Arc<Live> {
     let write = |stderr: bool, text: &[u8]| {
         if stderr {
             write_stdio_all(std::io::stderr().lock(), text);
@@ -2868,7 +2876,7 @@ fn start_live(kind: crate::human::Kind, colors: crate::colors::Colors) -> Arc<Li
         ready: takes_at_once,
     };
     let live = Live::new(kind, colors, output);
-    live.banner(&junit_root());
+    live.banner(&junit_root(), seed);
     live
 }
 

@@ -54,10 +54,13 @@ pub struct Run<'a> {
 /// vitest's default `slowTestThreshold`, ms: a slower passing test gets a line of its own.
 const SLOW_MS: f64 = 300.0;
 
-/// printBanner: `withLabel('cyan', 'RUN', `v${version} `) + c.gray(root)`.
-pub(crate) fn banner(c: &Colors, root: &Path) -> String {
+/// printBanner: `withLabel('cyan', 'RUN', `v${version} `) + c.gray(root)`, and the seed of a run in
+/// a random order.
+pub(crate) fn banner(c: &Colors, root: &Path, seed: Option<&str>) -> String {
+    let seed = seed.map(|seed| c.gray(&format!("Running tests with seed \"{seed}\"")));
+    let seed = seed.map_or_else(String::new, |line| format!("      {line}\n"));
     format!(
-        "\n{} {}{}\n\n",
+        "\n{} {}{}\n{seed}\n",
         c.bold(&c.black(&c.bg_cyan(" RUN "))),
         c.cyan("v4.1.12 "),
         c.gray(&root.display().to_string())

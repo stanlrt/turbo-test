@@ -145,7 +145,7 @@ function serialiseProject(project, files) {
     fakeTimers: test.fakeTimers,
     expect: { poll: test.expect?.poll, requireAssertions: test.expect?.requireAssertions },
     provided: provided(project),
-    sequence: { shuffle: test.sequence?.shuffle, concurrent: test.sequence?.concurrent, hooks: test.sequence?.hooks, setupFiles: test.sequence?.setupFiles },
+    sequence: { shuffle: test.sequence?.shuffle, concurrent: test.sequence?.concurrent, seed: worker.sequence?.seed, hooks: test.sequence?.hooks, setupFiles: test.sequence?.setupFiles },
     maxConcurrency: test.maxConcurrency,
     retry: serialiseRetry(test.retry),
     repeats: test.repeats,
