@@ -165,7 +165,7 @@ booleans, regular expressions, lists and objects of them, a `const` with such a 
 `resolve(__dirname, 'folder')` or `join(__dirname, 'folder')`. `module.exports =` counts like `export default`.
 
 For every other config (a function, a condition, `mergeConfig`, a call, another module, `projects`, `root`, a plugin with
-a `config()` hook in the file, a `vitest.workspace` file beside it) turbo-test
+a hook for the config in the file, a `vitest.workspace` file beside it) turbo-test
 asks the project's own Vitest once at the start, which costs about a quarter of a second. The run then has the files and the
 options that Vitest resolved, `process.env` as the config left it, and each of `test.projects` has its own options.
 The modules are still loaded by turbo-test. A setting that a flag replaces needs no answer.
@@ -183,7 +183,7 @@ the project. `--project` is refused, and the packages of `server.deps.inline` ar
 In a project with a Jest config, a `vite.config.ts` without `test` changes nothing. Vitest is asked about one that has the
 word `test`, and its answer counts only when the config has options of `test`.
 
-What a plugin of another module changes in `test` with its `config()` hook is not seen in a literal config. Set `TURBO_VITE_HOST=1`, and Vitest
+What a plugin of another module changes in `test` with its hooks is not seen in a literal config. Set `TURBO_VITE_HOST=1`, and Vitest
 is always asked, or `TURBO_VITE_MODULES=1`, and Vite also loads the modules.
 
 `include` and `exclude` take the patterns of Vitest: `*`, `**`, `?`, `{a,b}`, `[a-c]`, `(a|b)`, `?(a)`, `*(a)`,

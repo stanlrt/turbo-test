@@ -1,13 +1,13 @@
 //! Whether a Vitest config means only what its text says. `test` must be a literal: no condition, no
 //! call and no spread of an object. Everything else is a doubt, and the project's own Vitest is asked
 //! (`launcher::ask_vitest`). There is no guess here: a form that is not listed is a doubt. What a
-//! plugin of another module does to `test` in its `config()` hook is not seen.
+//! plugin of another module does to `test` in its hooks is not seen.
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    Argument, ArrayExpressionElement, CallExpression, Expression, IdentifierReference,
-    ImportDeclaration, ObjectExpression, ObjectProperty, ObjectPropertyKind, Program, PropertyKey,
-    PropertyKind, Statement, UnaryOperator,
+    Argument, ArrayExpressionElement, AssignmentExpression, CallExpression, Expression,
+    IdentifierReference, ImportDeclaration, ObjectExpression, ObjectProperty, ObjectPropertyKind,
+    Program, PropertyKey, PropertyKind, Statement, UnaryOperator,
 };
 use oxc_ast::AstKind;
 use oxc_parser::Parser;
@@ -180,14 +180,21 @@ impl<'a> Reader<'_, 'a> {
         }
     }
 
-    /// A `config` hook that a plugin in this file has, or may have.
+    /// A hook that a plugin in this file has, or may have, and that can change the config.
     fn hook(&self) -> Option<Span> {
-        self.semantic.nodes().iter().find_map(|node| {
-            let AstKind::ObjectProperty(it) = node.kind() else {
-                return None;
-            };
-            let is_hook = it.key.static_name().as_deref() == Some("config");
-            (is_hook && (it.method || !self.is_literal(&it.value))).then_some(it.span)
+        let nodes = self.semantic.nodes().iter();
+        nodes.map(|node| node.kind()).find_map(|node| match node {
+            AstKind::ObjectProperty(it) if is_hook(it.key.static_name().as_deref()) => {
+                (it.method || !self.is_literal(&it.value)).then_some(it.span)
+            }
+            AstKind::MethodDefinition(it) if is_hook(it.key.static_name().as_deref()) => {
+                Some(it.span)
+            }
+            AstKind::PropertyDefinition(it) if is_hook(it.key.static_name().as_deref()) => {
+                Some(it.span)
+            }
+            AstKind::AssignmentExpression(it) => is_hook(assigned(it)).then_some(it.span),
+            _ => None,
         })
     }
 
@@ -378,6 +385,25 @@ impl<'a> Reader<'_, 'a> {
         let own = crate::runner::normalize_path(&own);
         (is_path && self.is_own_folder(folder)).then(|| own.to_string_lossy().into_owned())
     }
+}
+
+/// Whether a plugin can change `test` in the hook `name`.
+fn is_hook(name: Option<&str>) -> bool {
+    let hooks = [
+        "config",
+        "configEnvironment",
+        "configResolved",
+        "configureVitest",
+    ];
+    name.is_some_and(|name| hooks.contains(&name))
+}
+
+/// The property that `object.property = …` sets.
+fn assigned<'a>(assignment: &'a AssignmentExpression<'a>) -> Option<&'a str> {
+    assignment
+        .left
+        .as_member_expression()?
+        .static_property_name()
 }
 
 /// The name of an option, when it is written as such.
