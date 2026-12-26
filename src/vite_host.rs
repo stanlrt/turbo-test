@@ -12,7 +12,7 @@ use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
@@ -278,12 +278,28 @@ fn end_hosts(services: Vec<Service>) {
     let children: Vec<Child> = services.into_iter().map(end).collect();
     let deadline = Instant::now() + HOST_EXIT_LIMIT;
     for mut child in children {
-        while matches!(child.try_wait(), Ok(None)) && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(2));
-        }
+        wait_for_end(&mut child, deadline);
         let _ = child.kill();
         let _ = child.wait();
     }
+}
+
+fn wait_for_end(child: &mut Child, deadline: Instant) -> Option<ExitStatus> {
+    loop {
+        match child.try_wait() {
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            status => return status.ok().flatten(),
+        }
+    }
+}
+
+/// Whether a host that no longer answers has ended with an error, as Vitest ends its own process for a
+/// promise that nobody handled.
+fn ended_with_error(service: &mut Service) -> bool {
+    let status = wait_for_end(&mut service._child, Instant::now() + HOST_EXIT_LIMIT);
+    status.is_some_and(|status| !status.success())
 }
 
 /// What the `globalSetup` of each project gave to `inject`.
@@ -321,26 +337,57 @@ pub fn global_setup(files: &[PathBuf]) -> Result<(), String> {
     Ok(())
 }
 
-/// Run the teardowns, for as long as they take. An error too when something that a setup left
-/// running has failed.
+/// Run the teardowns, for as long as they take. An error too when something that the config or a setup
+/// left running has failed.
 pub fn global_teardown() -> Result<(), String> {
-    if !crate::resolved_config::active().is_some_and(|r| r.global_setup) {
+    let Some(resolved) = crate::resolved_config::active() else {
         return Ok(());
+    };
+    let end = json!({"op": "globalTeardown"});
+    let reply = match ask_main_host(&end) {
+        Err(_) if with_main_host(ended_with_error) == Some(true) => {
+            return Err("the process that loads the config has ended with an error".into());
+        }
+        // (a config can end its process, and has nothing to tear down)
+        Err(_) if !resolved.global_setup => return Ok(()),
+        reply => reply?,
+    };
+    if reply["uncaught"] == true || workers_failed(&end) {
+        return Err("an error in the process that loads the config was not caught".into());
     }
-    let reply = ask_main_host(&json!({"op": "globalTeardown"}))?;
     if reply["failed"] == true {
         return Err("globalSetup or its teardown failed".into());
     }
     Ok(())
 }
 
-/// A request to the host that resolved the configuration.
-fn ask_main_host(message: &Value) -> Result<Value, String> {
-    let gone = "the Vite host is not running";
+/// Whether an error was not caught in one of the other hosts that load the config.
+fn workers_failed(end: &Value) -> bool {
+    let failed = |slot: &Mutex<Option<Service>>| {
+        let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
+        slot.as_mut()
+            .is_some_and(|it| match send_locked(it, &end.to_string()) {
+                Ok(reply) => {
+                    serde_json::from_str(&reply).is_ok_and(|reply: Value| reply["uncaught"] == true)
+                }
+                Err(_) => ended_with_error(it),
+            })
+    };
+    // (each is asked, so that none is left with an error)
+    let failures: Vec<bool> = pool().iter().skip(1).map(failed).collect();
+    failures.contains(&true)
+}
+
+fn with_main_host<T>(run: impl FnOnce(&mut Service) -> T) -> Option<T> {
     let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
     let mut serving = pool()[0].lock().unwrap_or_else(|e| e.into_inner());
-    let service = held.as_mut().or(serving.as_mut()).ok_or(gone)?;
-    let reply = send_locked(service, &message.to_string())?;
+    held.as_mut().or(serving.as_mut()).map(run)
+}
+
+/// A request to the host that resolved the configuration.
+fn ask_main_host(message: &Value) -> Result<Value, String> {
+    let reply = with_main_host(|it| send_locked(it, &message.to_string()));
+    let reply = reply.ok_or("the Vite host is not running")??;
     let reply: Value = serde_json::from_str(&reply).map_err(|e| format!("host reply: {e}"))?;
     match reply["error"]["message"].as_str() {
         Some(error) => Err(error.into()),

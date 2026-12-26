@@ -10,7 +10,7 @@ import { Socket } from "node:net";
 import { pathToFileURL } from "node:url";
 import { dirname, resolve } from "node:path";
 import { cacheKeyListener, clearModuleCache, hasOwnPlugins } from "./vite-module-cache.mjs";
-import { endGlobalSetup, globalHandlers, hasGlobalSetup, provided } from "./vite-global-setup.mjs";
+import { endGlobalSetup, globalHandlers, hasGlobalSetup, provided, watchErrors } from "./vite-global-setup.mjs";
 import { missingApi, moduleFetcher, transformMap, withoutStub } from "./vite-module-fetch.mjs";
 
 const [folder, ...rest] = process.argv.slice(2);
@@ -304,6 +304,7 @@ try {
   } else if (clear) {
     await clearCaches();
   } else if (workerOnly) {
+    watchErrors();
     tell({ ready: true });
     isResolved = true;
     await serveTransforms(vitest);
@@ -325,6 +326,7 @@ try {
     if (!serve && !hold) process.stdout.write(JSON.stringify(config, null, 1));
     else tell(config);
     process.off("uncaughtException", tellFailure);
+    if (serve || hold) watchErrors();
     isResolved = true;
     // (the system sends it when the runner has ended; the requests end too, and the hooks and teardowns run)
     process.on("SIGTERM", () => {});

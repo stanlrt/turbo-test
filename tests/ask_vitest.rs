@@ -566,3 +566,41 @@ writeFileSync('pid', String(process.pid))\n{code}\nexport default () => ({{}})\n
         until("the host ends", &|| !host.exists());
     }
 }
+
+/// It is shown, and the tests go on.
+#[test]
+fn an_error_of_the_config_while_the_tests_run_fails_the_run() {
+    let test = "import { existsSync, writeFileSync } from 'node:fs'
+import { it } from 'vitest'
+it('x', () => {
+  writeFileSync('started', '')
+  const start = performance.now()
+  while (!existsSync('failed') && performance.now() - start < 5000);
+})\n";
+    for failure in [
+        "throw new Error('not caught')",
+        "Promise.reject(new Error('not caught'))",
+    ] {
+        let config = format!(
+            "import {{ existsSync, writeFileSync }} from 'node:fs'
+const waits = setInterval(() => {{
+  if (!existsSync('started')) return
+  clearInterval(waits)
+  writeFileSync('failed', '')
+  {failure}
+}}, 10)
+export default () => ({{}})\n"
+        );
+        for env in [
+            &[][..],
+            &[("TURBO_VITE_HOST", "1")],
+            &[("TURBO_VITE_MODULES", "1")],
+        ] {
+            let p = project("uncaught", &config, &[("a.test.ts", test)]);
+            let run = run(&p, &[], env);
+            assert_eq!(passed(&run), ["x"], "{env:?}: {}", run.all());
+            assert_eq!(run.code, Some(1), "{env:?}: {}", run.all());
+            assert!(run.all().contains("not caught"), "{env:?}: {}", run.all());
+        }
+    }
+}

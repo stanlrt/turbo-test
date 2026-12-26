@@ -13,7 +13,6 @@ export const hasGlobalSetup = (vitest) => [...vitest.projects, vitest.getRootPro
 export const globalHandlers = (vitest, requests) => ({
   async globalSetup({ projects }) {
     const before = { ...process.env };
-    process.on("uncaughtException", report).on("unhandledRejection", report);
     const chosen = new Set([...vitest.projects.filter(({ name }) => projects.includes(name)), vitest.getRootProject()]);
     try {
       await whileAlive(requests, runGlobalSetups(chosen), () => { throw new Error("globalSetup waits for something that never comes"); });
@@ -28,7 +27,7 @@ export const globalHandlers = (vitest, requests) => ({
       console.error("a teardown of globalSetup waits for something that never comes");
       return true;
     });
-    return { failed: !passed || uncaught || Number(process.exitCode ?? 0) !== 0 };
+    return { failed: !passed || uncaught || Number(process.exitCode ?? 0) !== 0, uncaught };
   },
 });
 
@@ -53,7 +52,8 @@ export async function endGlobalSetup(requests) {
   process.off("uncaughtException", report).off("unhandledRejection", report);
 }
 
-// What a setup left running can fail while the tests run: they go on, and the run fails.
+// What the config or a setup left running can fail while the tests run: they go on, and the run fails.
+export const watchErrors = () => process.on("uncaughtException", report).on("unhandledRejection", report);
 function report(error) {
   uncaught = true;
   console.error("Unhandled Error", error);
