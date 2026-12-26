@@ -397,3 +397,11 @@ test('backup() copies to a file, a part at a time', async () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('a timeout that is no 32-bit integer is refused', () => {
+  const refused = typeError('The "options.timeout" argument must be an integer.');
+  for (const timeout of [2 ** 31, -(2 ** 31) - 1, 2 ** 53, 1e300, 0.5, NaN]) {
+    assert.throws(() => new DatabaseSync(':memory:', { timeout }), refused);
+  }
+  for (const timeout of [2 ** 31 - 1, -(2 ** 31), -1]) new DatabaseSync(':memory:', { timeout }).close();
+});

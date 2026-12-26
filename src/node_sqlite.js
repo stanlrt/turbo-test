@@ -94,7 +94,7 @@ const __sqlite = (() => {
   // ---- DatabaseSync options and arguments ----
   function timeoutOption(options) {
     if (options.timeout === undefined) return 0;
-    if (!Number.isInteger(options.timeout)) argumentType('The "options.timeout" argument must be an integer.');
+    if (!isInt32(options.timeout)) argumentType('The "options.timeout" argument must be an integer.');
     return options.timeout;
   }
   // Like Node, an `options` that is passed at all must be an object, `undefined` included.
