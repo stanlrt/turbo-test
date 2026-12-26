@@ -257,10 +257,10 @@ fn bind(
     scope: &mut v8::PinScope,
     global: v8::Local<v8::Object>,
     name: &str,
-    slow: impl v8::MapFnTo<v8::FunctionCallback>,
+    slow: impl crate::native_guard::Native,
     fast: &'static Overloads,
 ) {
-    let template = v8::FunctionTemplate::builder(slow)
+    let template = v8::FunctionTemplate::builder(crate::native_guard::guarded(slow))
         .constructor_behavior(v8::ConstructorBehavior::Throw)
         .build_fast(scope, &fast.0);
     let function = template.get_function(scope).unwrap();

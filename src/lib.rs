@@ -67,6 +67,7 @@ pub mod mock_read;
 pub mod mock_scope;
 pub mod napi_host;
 pub(crate) mod native_cancellation;
+pub(crate) mod native_guard;
 pub mod node_compat;
 mod node_serdes;
 pub mod node_sqlite;

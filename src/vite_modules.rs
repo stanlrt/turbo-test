@@ -416,22 +416,10 @@ fn map_segments(map: &[u8]) -> Option<crate::location::Segments> {
         .map(crate::coverage::mappings_segments)
 }
 
-fn bind(
-    scope: &mut v8::PinScope,
-    global: v8::Local<v8::Object>,
-    name: &str,
-    function: impl v8::MapFnTo<v8::FunctionCallback>,
-) {
-    let template = v8::FunctionTemplate::new(scope, function);
-    let value = template.get_function(scope).unwrap();
-    let key = v8::String::new(scope, name).unwrap();
-    global.set(scope, key.into(), value.into());
-}
-
 pub(crate) fn install(scope: &mut v8::PinScope, global: v8::Local<v8::Object>) {
-    bind(scope, global, "__ttViteRequest", vite_request);
-    bind(scope, global, "__ttViteFetch", vite_fetch);
-    bind(scope, global, "__ttViteResolve", vite_resolve);
-    bind(scope, global, "__ttViteCompileHandle", vite_compile_handle);
-    bind(scope, global, "__ttViteCompile", vite_compile);
+    crate::runner::bind_fn(scope, global, "__ttViteRequest", vite_request);
+    crate::runner::bind_fn(scope, global, "__ttViteFetch", vite_fetch);
+    crate::runner::bind_fn(scope, global, "__ttViteResolve", vite_resolve);
+    crate::runner::bind_fn(scope, global, "__ttViteCompileHandle", vite_compile_handle);
+    crate::runner::bind_fn(scope, global, "__ttViteCompile", vite_compile);
 }

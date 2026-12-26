@@ -13058,9 +13058,9 @@ pub(crate) fn bind_fn(
     scope: &mut v8::PinScope,
     target: v8::Local<v8::Object>,
     name: &str,
-    f: impl v8::MapFnTo<v8::FunctionCallback>,
+    f: impl crate::native_guard::Native,
 ) {
-    let tmpl = v8::FunctionTemplate::new(scope, f);
+    let tmpl = v8::FunctionTemplate::new(scope, crate::native_guard::guarded(f));
     let func = tmpl.get_function(scope).unwrap();
     let key = v8::String::new(scope, name).unwrap();
     target.set(scope, key.into(), func.into());

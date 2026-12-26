@@ -51,12 +51,22 @@ thread_local! {
 
 /// Run a request whose callbacks may run JavaScript. `None`: one of them threw.
 pub fn enter<R>(scope: &mut Scope, request: impl FnOnce() -> R) -> Option<R> {
-    let outer_scope = SCOPE.replace(std::ptr::from_mut(scope).cast());
-    let outer_threw = THREW.replace(false);
+    let _outer = Outer(
+        SCOPE.replace(std::ptr::from_mut(scope).cast()),
+        THREW.replace(false),
+    );
     let reply = request();
-    SCOPE.set(outer_scope);
-    let threw = THREW.replace(outer_threw);
-    (!threw).then_some(reply)
+    (!THREW.get()).then_some(reply)
+}
+
+/// What `enter` puts back, also after a panic.
+struct Outer(*mut c_void, bool);
+
+impl Drop for Outer {
+    fn drop(&mut self) {
+        SCOPE.set(self.0);
+        THREW.set(self.1);
+    }
 }
 
 /// Run `work` in a handle scope of its own, so that a query with a million calls keeps nothing.
