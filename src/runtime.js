@@ -2010,6 +2010,7 @@ if (typeof globalThis.TransformStream === 'undefined') {
   // Return a promise the caller may ignore without tripping unhandled-rejection reporting, while
   // still rejecting for a caller that does await it.
   const __sQuiet = (p) => { p.catch(() => {}); return p; };
+  const __sInvalidState = (what) => Object.assign(new TypeError(`Invalid state: ${what}`), { code: 'ERR_INVALID_STATE' });
 
   // ---- readable ----
   // Ask the source for more data. Re-pulls only when the last pull actually enqueued something,
@@ -2026,23 +2027,27 @@ if (typeof globalThis.TransformStream === 'undefined') {
         (e) => { s._pulling = false; try { s._ctrl.error(e); } catch (_) {} },
       );
   };
+  // A read wants a chunk: from the source, or from the writable side of a TransformStream.
+  const __rsWant = (s) => { __rsPull(s); if (s._wanted) s._wanted(); };
   const __rsRead = (s) => {
     if (s._queue.length) {
       const value = s._queue.shift();
       // A close() with chunks still queued stays readable until they drain (spec behavior).
       if (s._closed && !s._queue.length) s._closedD.resolve(undefined);
-      __rsPull(s);
+      __rsWant(s);
       return Promise.resolve({ value, done: false });
     }
     if (s._err) return Promise.reject(s._err.e);
     if (s._closed) return Promise.resolve({ value: undefined, done: true });
     const d = __sDefer();
     s._pending.push(d);
-    __rsPull(s);
+    __rsWant(s);
     return d.promise;
   };
+  const __rsEnded = (s) => s._closed && !s._queue.length;
   const __rsCancel = (s, reason) => {
     if (s._err) return Promise.reject(s._err.e);
+    if (__rsEnded(s)) return Promise.resolve(undefined);
     s._queue.length = 0;
     if (!s._closed) {
       s._closed = true;
@@ -2104,6 +2109,43 @@ if (typeof globalThis.TransformStream === 'undefined') {
     if (typeof stream._src.start !== 'function') return;
     try { stream._startP = stream._src.start(stream._ctrl); } catch (e) { stream._ctrl.error(e); }
   };
+  // ---- pipe ----
+  const __pipeNever = () => new Promise(() => {});
+  // A destination that is closing or closed is not aborted: its close runs to the end.
+  const __pipeAbort = (writer, e) => (writer._s._closedFlag ? writer.closed.catch(() => {}) : writer.abort(e));
+  // An errored source aborts the destination, an errored destination cancels the source.
+  const __pipeShutdown = (reader, writer, o, fromSource, e) => {
+    if (fromSource) return o.preventAbort ? undefined : __pipeAbort(writer, e);
+    if (!o.preventCancel) return reader.cancel(e);
+    // The source stays open: forget the pending read, so it does not swallow the next chunk.
+    reader._s._pending.length = 0;
+  };
+  // A closed destination takes nothing, which matters unless the source has ended.
+  const __pipeRefused = (source, dest) => dest._closedFlag && !dest._err && !__rsEnded(source);
+  const __rsPipe = (reader, dest, o) => {
+    const writer = dest.getWriter();
+    let fromSource = false;
+    let stopped = false;
+    const read = () => reader.read().catch((e) => { fromSource = true; throw e; });
+    const forward = ({ value, done }) => {
+      if (stopped) return undefined;
+      if (done) return o.preventClose || dest._closedFlag ? undefined : writer.close();
+      return Promise.resolve(writer.write(value)).then(pump);
+    };
+    const pump = () => (dest._err ? __pipeNever() : read().then(forward));
+    // writer.closed rejects as soon as the destination errors, also while the source is idle.
+    const broken = Promise.resolve(writer.closed).then(__pipeNever);
+    const release = () => { reader.releaseLock(); writer.releaseLock(); };
+    const start = () => (__pipeRefused(reader._s, dest) ? Promise.reject(__sInvalidState('Destination WritableStream is closed')) : pump());
+    const fail = (e) => { release(); throw e; };
+    // The state of the source counts before that of the destination.
+    return Promise.race(reader._s._err ? [read()] : [broken, start()]).then(release, (e) => {
+      stopped = true;
+      // A cancel() or abort() that fails gives the pipe its error.
+      return new Promise((resolve) => resolve(__pipeShutdown(reader, writer, o, fromSource, e))).then(() => fail(e), fail);
+    });
+  };
+
   class ReadableStream {
     constructor(underlyingSource, strategy) {
       this._src = underlyingSource || {};
@@ -2157,21 +2199,7 @@ if (typeof globalThis.TransformStream === 'undefined') {
       return branches;
     }
     pipeTo(dest, opts) {
-      const o = opts || {};
-      const reader = this.getReader();
-      const writer = dest.getWriter();
-      const pump = () => reader.read().then(({ value, done }) => {
-        if (done) return o.preventClose ? undefined : writer.close();
-        return Promise.resolve(writer.write(value)).then(pump);
-      });
-      return __sQuiet(pump().then(
-        () => { reader.releaseLock(); writer.releaseLock(); },
-        (e) => {
-          reader.releaseLock();
-          const p = o.preventAbort ? Promise.resolve() : Promise.resolve(writer.abort(e)).catch(() => {});
-          return p.then(() => { writer.releaseLock(); throw e; });
-        },
-      ));
+      return __sQuiet(__rsPipe(this.getReader(), dest, opts || {}));
     }
     pipeThrough(pair, opts) {
       if (!pair || !pair.writable || !pair.readable) throw new TypeError('pipeThrough requires a { readable, writable } pair');
@@ -2218,7 +2246,7 @@ if (typeof globalThis.TransformStream === 'undefined') {
     if (s._err) return Promise.resolve(undefined);
     s._ctrl.signal.aborted = true;
     s._ctrl.signal.reason = reason;
-    __wsError(s, reason instanceof Error ? reason : new Error(reason === undefined ? 'The stream was aborted' : String(reason)));
+    __wsError(s, reason);
     let r;
     try { r = typeof s._sink.abort === 'function' ? s._sink.abort(reason) : undefined; } catch (e) { return Promise.reject(e); }
     return Promise.resolve(r).then(() => undefined);
@@ -2271,27 +2299,61 @@ if (typeof globalThis.TransformStream === 'undefined') {
 
   // ---- transform ----
   class TransformStreamDefaultController {
-    constructor(ts) { this._ts = ts; }
+    constructor(ts) {
+      this._ts = ts;
+      this._stopped = null;   // { e }: nothing is transformed any more, and writes reject with `e`
+      this._wake = () => {};
+    }
     get desiredSize() { return this._ts.readable._ctrl.desiredSize; }
     enqueue(chunk) { this._ts.readable._ctrl.enqueue(chunk); }
-    error(e) { try { this._ts.readable._ctrl.error(e); } catch (_) {} __wsError(this._ts.writable, e); }
-    terminate() { try { this._ts.readable._ctrl.close(); } catch (_) {} }
+    error(e) { try { this._ts.readable._ctrl.error(e); } catch (_) {} __tsStop(this, e); }
+    terminate() {
+      try { this._ts.readable._ctrl.close(); } catch (_) {}
+      __tsStop(this, __sInvalidState('TransformStream has been terminated'));
+    }
   }
-
+  const __tsStop = (ctrl, e) => {
+    ctrl._stopped = ctrl._stopped || { e };
+    __wsError(ctrl._ts.writable, e);
+    ctrl._wake();
+  };
+  // Backpressure: a chunk is transformed once a read waits or the readable queue has room.
+  const __tsRoom = async (ctrl) => {
+    const s = ctrl._ts.readable;
+    while (!ctrl._stopped && !s._pending.length && ctrl.desiredSize <= 0) await new Promise((resolve) => { ctrl._wake = resolve; });
+  };
+  // A transform or flush that throws (or rejects) errors both sides of the stream, as the spec says.
+  // After a stop, a chunk or close() already queued rejects without running transform or flush.
+  const __tsRun = async (ctrl, step) => {
+    if (ctrl._stopped) throw ctrl._stopped.e;
+    try { await step(); } catch (e) { ctrl.error(e); throw e; }
+  };
+  // Without a strategy the readable side holds nothing that is not asked for.
+  const __tsReadableStrategy = (strategy) => ({ size: strategy?.size, highWaterMark: strategy?.highWaterMark ?? 0 });
+  const __tsTransformer = (t, ctrl) => ({
+    transform: (chunk) => (typeof t.transform === 'function' ? t.transform(chunk, ctrl) : ctrl.enqueue(chunk)),
+    flush: () => (typeof t.flush === 'function' ? t.flush(ctrl) : undefined),
+  });
   class TransformStream {
     constructor(transformer, writableStrategy, readableStrategy) {
       const t = transformer || {};
-      // Push-driven: transform() enqueues straight into the readable side (no readable-side
-      // backpressure onto the writable side, which is the one spec behavior we don't model).
-      this.readable = new ReadableStream({}, readableStrategy);
       const ctrl = new TransformStreamDefaultController(this);
-      if (typeof t.start === 'function') t.start(ctrl);
+      const { transform, flush } = __tsTransformer(t, ctrl);
+      // A cancel errors the writable side, so that a pipe into it cancels its source.
+      this.readable = new ReadableStream({ cancel: (reason) => { __tsStop(ctrl, reason); } }, __tsReadableStrategy(readableStrategy));
+      this.readable._wanted = () => ctrl._wake();
       this.writable = new WritableStream({
-        write: (chunk) => (typeof t.transform === 'function' ? t.transform(chunk, ctrl) : ctrl.enqueue(chunk)),
-        close: () => Promise.resolve(typeof t.flush === 'function' ? t.flush(ctrl) : undefined)
-          .then(() => { try { this.readable._ctrl.close(); } catch (_) {} }),
-        abort: (reason) => { try { this.readable._ctrl.error(reason instanceof Error ? reason : new Error(String(reason))); } catch (_) {} },
+        write: async (chunk) => { await __tsRoom(ctrl); return __tsRun(ctrl, () => transform(chunk)); },
+        close: () => __tsRun(ctrl, flush)
+          .then(() => {
+            // flush() may have called controller.error() without throwing.
+            if (this.readable._err) throw this.readable._err.e;
+            try { this.readable._ctrl.close(); } catch (_) {}
+          }),
+        abort: (reason) => { ctrl.error(reason); },
       }, writableStrategy);
+      // After the writable side exists: start() may call controller.error() or terminate().
+      if (typeof t.start === 'function') t.start(ctrl);
     }
   }
 

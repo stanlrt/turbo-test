@@ -152,6 +152,15 @@ drain buffered bytes. Readable controls cover Jest/Vitest in Node and DOM profil
 loopback HTTP controls run in the Node profile.
 
 `Buffer.readUInt32BE` respects view and offset bounds.
+
+Errors pass through web streams as the Streams standard says: a `transform` or `flush` that fails
+errors both sides, `terminate()` rejects what is queued behind it, the reason of an abort stays as it
+is, and a failing or cancelled destination of `pipeTo` cancels the source unless `preventCancel` is
+set. The `cancel` method of a transformer is not called.
+
+A `TransformStream` has backpressure: a chunk is transformed once somebody reads or the readable
+queue has room. The `highWaterMark` of its readable side is 0 by default, so a write waits for a read.
+
 Zlib buffer helpers and streams exchange real compressed bytes with Node. Unsupported
 dictionary/tuning options report explicit errors; see `src/node_zlib.js` for accepted
 options and `tests/data/buffer-085/brotli-streams.cjs` for stream controls.

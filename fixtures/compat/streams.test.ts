@@ -143,8 +143,9 @@ describe('TransformStream', () => {
     const d = new Doubler();
     const writer = d.writable.getWriter();
     const reader = d.readable.getReader();
+    const read = reader.read(); // before the write: a write waits for a reader
     await writer.write(21);
-    expect((await reader.read()).value).toBe(42);
+    expect((await read).value).toBe(42);
   });
 });
 
