@@ -181,7 +181,9 @@ project. The `globalSetup` of the config runs once, and so does that of a projec
 the project. `--project` is refused, and the packages of `server.deps.inline` are one list for all projects.
 
 In a project with a Jest config, a `vite.config.ts` without `test` changes nothing. Vitest is asked about one that has the
-word `test`, and its answer counts only when the config has options of `test`.
+word `test`, and its answer counts only when the config has options of `test`. Such a config wins over
+the one of Jest. A literal one selects the files, and the settings of Jest (setup files, environment) still hold; when Vitest was
+asked, all settings come from its answer and none from Jest.
 
 What a plugin of another module changes in `test` with its hooks is not seen in a literal config. Set `TURBO_VITE_HOST=1`, and Vitest
 is always asked, or `TURBO_VITE_MODULES=1`, and Vite also loads the modules.
