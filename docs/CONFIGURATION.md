@@ -162,9 +162,10 @@ turbo-test uses your project's `vitest.config.ts` or `vite.config.ts`. No separa
 A config whose `test` is a literal is parsed, not run, which takes almost no time. Literal means: strings, numbers,
 booleans, regular expressions, lists and objects of them, a `const` with such a value that the file uses only once,
 `defineConfig` around the object, the spreads `...configDefaults.include` and `...configDefaults.exclude`, and
-`resolve(__dirname, 'folder')` or `join(__dirname, 'folder')`.
+`resolve(__dirname, 'folder')` or `join(__dirname, 'folder')`. `module.exports =` counts like `export default`.
 
-For every other config (a function, a condition, `mergeConfig`, a call, another module, `projects`, `root`) turbo-test
+For every other config (a function, a condition, `mergeConfig`, a call, another module, `projects`, `root`, a plugin with
+a `config()` hook in the file, a `vitest.workspace` file beside it) turbo-test
 asks the project's own Vitest once at the start, which costs about a quarter of a second. The run then has the files and the
 options that Vitest resolved, `process.env` as the config left it, and each of `test.projects` has its own options.
 The modules are still loaded by turbo-test. A setting that a flag replaces needs no answer.
@@ -179,9 +180,10 @@ A file that several of `test.projects` select runs once in each, with the option
 project. The `globalSetup` of the config runs once, and so does that of a project, if a file of it runs. The reports for people name
 the project. `--project` is refused, and the packages of `server.deps.inline` are one list for all projects.
 
-In a project with a Jest config, a `vite.config.ts` that says nothing about tests is left alone.
+In a project with a Jest config, a `vite.config.ts` without `test` changes nothing. Vitest is asked about one that has the
+word `test`, and its answer counts only when the config has options of `test`.
 
-What a plugin changes in `test` with its `config()` hook is not seen in a literal config. Set `TURBO_VITE_HOST=1`, and Vitest
+What a plugin of another module changes in `test` with its `config()` hook is not seen in a literal config. Set `TURBO_VITE_HOST=1`, and Vitest
 is always asked, or `TURBO_VITE_MODULES=1`, and Vite also loads the modules.
 
 `include` and `exclude` take the patterns of Vitest: `*`, `**`, `?`, `{a,b}`, `[a-c]`, `(a|b)`, `?(a)`, `*(a)`,
@@ -219,8 +221,8 @@ an object as `perFile`) stops the run, and so does `provider: 'custom'`. The run
 does not write. With `TURBO_VITE_MODULES=1` nothing measures coverage: thresholds stop the run, also with `--coverage`, and
 without them the run says so at its end. A `coverage` block without `enabled: true` turns nothing on.
 
-This runner has no `delay` and no `condition` of a `retry`. With `TURBO_VITE_HOST=1` or `TURBO_VITE_MODULES=1` they stop
-the run; otherwise the tests are retried without them.
+This runner has no `delay` and no `condition` of a `retry`, so they stop the run. Only a `delay` that Vitest was asked for is
+left out, and the run says so at its end.
 
 An explicit `--config path` selects the supported static settings from that Jest/Vitest
 config for the entire run, including environments, setup files, aliases, runtime flags
