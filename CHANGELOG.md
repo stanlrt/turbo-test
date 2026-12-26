@@ -87,6 +87,13 @@ All notable changes to `@miaskiewicz/turbo-test`. Format based on
 - The errors of `node:crypto` and the other modules name a wrong value as Node does: a long text is shortened to its
   first 25 characters, and of a buffer or another object only the kind is shown. `crypto.subtle` does so too, and an unknown
   encoding in `node:crypto`. A text that only begins like a PEM is refused at once, however long it is.
+- `test.globals: false` in a Vitest config hides `describe`, `it`, `expect`, `vi` and the other globals, as in
+  Vitest. A test file that uses them without an import fails then: import them from `vitest`, remove the
+  option or pass `--globals`. Without the option the globals are still there.
+- Options of the config that were ignored: `allowOnly`, `testNamePattern` and `retry` in every mode, and, where
+  Vite resolves the config, `sequence.concurrent` and `snapshotSerializers`. Each of `test.projects` has its
+  own there. An `allowOnly` or `testNamePattern` that cannot be read from a config that is only parsed stops the run.
+- A name pattern that is not a regular expression stops the run. Before, every test ran.
 - Test tags follow Vitest: a test has one mode (only, then skip, then todo) of the merged options of its describes,
   its tags and its own, which also reach `test.extend` tests, `it.fails` and `it.todo`. `meta` is inherited and in the
   JSON report. A file with an undefined `@module-tag` is not imported. Tags are read from `test` of the exported config

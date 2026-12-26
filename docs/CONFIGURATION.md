@@ -188,6 +188,23 @@ Tag settings hold for the whole run, not for one of `test.projects` as in Vitest
 tags; a tag that they define differently counts as unknown, and so does a `tagsFilter` or `strictTags` of
 one project.
 
+These options of `test` decide which tests run and how. The command line wins over each:
+
+| Option | Read from the parsed config | A value that cannot be read |
+| --- | --- | --- |
+| `allowOnly` | a literal, `process.env.NAME`, `!` before one of these, and `a ? b : c` of them | stops the run; pass `--allowOnly` or `--no-allowOnly` |
+| `testNamePattern` | a regular expression literal or a string | stops the run; pass `--testNamePattern` |
+| `retry` | a number, or `{ count }` | is left out |
+| `globals` | `false` hides the globals, unless `--globals` is passed | is left out: the globals are there, as without the option |
+
+As with the tags, an option that the config file does not name is not seen, and gives no error: one that is
+only in another module, or that a plugin sets. Neither is one of a project in `test.projects`.
+
+A `testNamePattern` that is not a regular expression stops the run, in the config and on the command line.
+A `retry` with a `delay` or a `condition` stops the run: this runner has neither. With
+`TURBO_VITE_HOST=1` and `TURBO_VITE_MODULES=1` every value is known, and each of `test.projects` has its own.
+A project with a config file of its own keeps the globals.
+
 An explicit `--config path` selects the supported static settings from that Jest/Vitest
 config for the entire run, including environments, setup files, aliases, runtime flags
 and dependency export conditions. Jest global setup/teardown paths have their own tested
