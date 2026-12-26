@@ -589,6 +589,24 @@ it('b', async () => { await expect('text').toMatchFileSnapshot('b.txt') })
     assert!(stopped.all().contains(message), "{}", stopped.all());
 }
 
+const VARIABLES: &str = "import { expect, it } from 'vitest'
+it('a', () => expect([process.env.NAME, process.env.COUNT, import.meta.env.NAME]).toEqual(['x', '2', 'x']))
+";
+
+#[test]
+fn env_of_the_config_is_in_process_env() {
+    let config = "export default { test: { env: { NAME: 'x', COUNT: 2 } } }\n";
+    let files = [("a.test.ts", VARIABLES), ("b.test.ts", VARIABLES)];
+    let p = project("env", config, &files);
+    let expected = ["a.test.ts: a=passed", "b.test.ts: a=passed"];
+    for mode in MODES {
+        for env in [&[][..], &[("TURBO_REUSE_ISOLATE", "1")]] {
+            let all = outcome(&p, mode, &["--jobs", "1"], env);
+            assert_eq!(all.1, expected, "{mode} {env:?}");
+        }
+    }
+}
+
 #[test]
 fn dir_of_the_config_is_the_folder_with_the_tests() {
     let config = "export default { test: { dir: './unit', include: ['*.test.ts'] } }\n";

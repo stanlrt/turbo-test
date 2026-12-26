@@ -2134,6 +2134,10 @@ fn set_file_env(scope: &mut v8::PinScope, file: &Path) {
     if env.as_deref() == Some("edge-runtime") {
         run_js(scope, include_str!("runtime_edge.js"));
     }
+    run_js(
+        scope,
+        "Object.assign(globalThis.process.env, globalThis.__TT_SETTINGS?.env);",
+    );
     let entry = json_string(&file.to_string_lossy());
     run_js(scope, &format!("globalThis.__ttEntryFile = {entry};"));
     if let Some(project) = crate::resolved_config::project_for(file) {

@@ -40,7 +40,7 @@ const STRICT: [&str; 5] = [
 /// has (`given`).
 pub fn read(text: &str, path: &Path, given: impl Fn(&str) -> bool) -> Result<Settings, String> {
     let named = |key: &&str| -> bool { text.contains(*key) };
-    if !STRICT.iter().chain(&["retry"]).any(named) {
+    if !STRICT.iter().chain(&["retry", "env"]).any(named) {
         return Ok(Settings::default());
     }
     let settings = with_reader(text, path, |reader| reader.settings(given));
@@ -247,8 +247,10 @@ impl<'a> Reader<'_, 'a> {
         let repeats = self.read("repeats", VITE_READS, number)?;
         let hooks = self.read("sequence.hooks", VITE_READS, text)?;
         let shuffle = self.shuffle()?;
+        let env = self.read("env", VITE_READS, variables)?;
         self.read("resolveSnapshotPath", VITE_READS, |_| None::<()>)?;
         let settings = [
+            ("env", env),
             ("repeats", repeats),
             ("sequenceHooks", hooks),
             ("sequenceSeed", shuffle.as_ref().map(|_| self.seed())),
@@ -321,6 +323,14 @@ fn pattern(value: &Expression) -> Option<(String, String)> {
         return Some((source, it.regex.flags.to_string().replace('g', "")));
     }
     string_value(value).map(|source| (source, String::new()))
+}
+
+/// An object of literal values, as JSON.
+fn variables(value: &Expression) -> Option<serde_json::Value> {
+    let variables = literal_json(value)?;
+    let mut values = variables.as_object()?.values();
+    let is_flat = !values.any(|it| it.is_object() || it.is_array());
+    is_flat.then_some(variables)
 }
 
 /// The strings of a literal list.

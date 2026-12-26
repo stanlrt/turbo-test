@@ -184,6 +184,34 @@ fn shuffle_is_a_boolean_or_an_object_and_a_seed_is_always_known() {
 }
 
 #[test]
+fn env_has_literal_values_or_stops_the_run() {
+    let read = runtime("env: { A: 'x', B: 2, C: true }");
+    assert_eq!(
+        read["env"],
+        serde_json::json!({ "A": "x", "B": 2.0, "C": true })
+    );
+    for unread in [
+        "env: loadEnv('test', '.')",
+        "env: { A: process.env.A }",
+        "env: { A: {} }",
+    ] {
+        let error = test(unread).unwrap_err();
+        assert!(
+            error.contains("cannot read test.env from the config"),
+            "{unread}"
+        );
+    }
+    // code that is not followed counts only when the file has a property `env`
+    let hidden = |code: &str| {
+        settings(&format!(
+            "export default () => {{ if (a) {{ {code} }} return {{}} }}"
+        ))
+    };
+    assert_eq!(hidden("return process.env.A"), Ok(Settings::default()));
+    assert!(hidden("return { test: { env: {} } }").is_err());
+}
+
+#[test]
 fn the_folder_and_the_other_test_files_of_a_config() {
     let read = |options: &str| {
         let source = format!("export default {{ test: {{ {options} }} }}");
