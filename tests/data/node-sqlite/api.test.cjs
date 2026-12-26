@@ -439,6 +439,7 @@ test('the smallest integer, empty buffers and null characters', () => {
   structuredClone(bytes.buffer, { transfer: [bytes.buffer] });
   assert.deepEqual(select.get(bytes).v, new Uint8Array(0));
   assert.equal(select.get('a\0b').v, 'a\0b');
+  assert.equal(db.prepare('SELECT $a AS v').get({ 'a\0x': 1 }).v, 1);
   assert.deepEqual(Object.keys(select.run(1)), ['changes', 'lastInsertRowid']);
 });
 

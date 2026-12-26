@@ -256,9 +256,10 @@ impl Statement {
         if index > 0 {
             return Some(index);
         }
+        // (the bare name, too, ends at a null character)
         let names = self.bare_names.borrow();
-        let index = names.as_ref().filter(|_| allow_bare)?.get(key)?;
-        Some(*index)
+        let bare = names.as_ref().filter(|_| allow_bare)?;
+        bare.get(full.to_str().ok()?).copied()
     }
 
     fn bind_value(&self, index: c_int, cell: &Json) -> Result<(), Fault> {
