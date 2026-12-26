@@ -56,9 +56,7 @@ export async function endGlobalSetup(requests) {
 
 // What the config or a setup left running can fail while the tests run: they go on, and the run fails.
 // Every process that transforms modules runs the config too, so there a port or a lock file of the
-// first process is taken: that is shown, and does not count. A process takes each of them once: what
-// fails a second time would fail in a single process too.
-const takenBefore = new Set();
+// first process is taken: that is shown, and does not count, however often it is tried again.
 const rejectionListeners = [];
 export function watchErrors(isFirst) {
   // (first, to see also a handler that removes itself)
@@ -69,12 +67,7 @@ export function watchErrors(isFirst) {
   process.removeAllListeners("unhandledRejection").on("unhandledRejection", rejectionOfALaterProcess);
 }
 const TAKEN = ["EADDRINUSE", "EEXIST"];
-function isOfTheFirst(error) {
-  const cause = [error, error?.cause].find((one) => TAKEN.includes(one?.code));
-  if (!cause) return false;
-  const name = [cause.code, cause.path, cause.dest, cause.address, cause.port].join();
-  return !takenBefore.has(name) && Boolean(takenBefore.add(name));
-}
+const isOfTheFirst = (error) => [error?.code, error?.cause?.code].some((code) => TAKEN.includes(code));
 const show = (error) => console.error("Unhandled Error", error);
 function report(error) {
   uncaught = true;

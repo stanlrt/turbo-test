@@ -289,7 +289,8 @@ const versions = () => {
   return { vitest: require(manifest).version, vite: createRequire(manifest)("vite/package.json").version };
 };
 // Vitest 1 and 2 have other names for these. (They cannot serve modules.)
-if (!serve && !vitest.globTestSpecifications) {
+function adaptOldVitest() {
+  if (serve || vitest.globTestSpecifications) return;
   const globSpecs = vitest.globTestSpecs ?? vitest.globTestFiles;
   vitest.globTestSpecifications = async (filters) => (await globSpecs.call(vitest, filters)).map(([project, moduleId, options]) => ({ project, moduleId, pool: options?.pool }));
   vitest.getRootProject = () => vitest.getCoreWorkspaceProject();
@@ -303,9 +304,10 @@ if (!serve && !vitest.globTestSpecifications) {
     });
   }
 }
-const unsupported = serve ? missingApi(vitest.projects, versions) : undefined;
 let failure;
 try {
+  adaptOldVitest();
+  const unsupported = serve ? missingApi(vitest.projects, versions) : undefined;
   if (unsupported) {
     tell({ unsupported });
   } else if (clear) {
@@ -342,11 +344,14 @@ try {
   }
 } catch (error) {
   failure = { error };
-} finally {
+}
+try {
   // as Vitest: after the tests, and what closes itself not for longer than teardownTimeout
   const limit = vitest.config?.teardownTimeout ?? 10000;
   await endGlobalSetup(requests);
   await Promise.race([vitest.close(), new Promise((done) => setTimeout(done, limit).unref())]);
+} catch (error) {
+  failure ??= { error };
 }
 if (failure) fail(failure.error);
 // A folder that cannot be written is no fault of this program: its caller says so in one line.

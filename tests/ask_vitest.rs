@@ -656,12 +656,14 @@ it('x', () => {
 #[test]
 fn a_lock_file_of_the_config_does_not_fail_a_run_with_many_files() {
     for lock in [
-        "openSync('lock', 'wx')",
-        "promises.writeFile('lock', '', { flag: 'wx' })",
+        "setTimeout(() => openSync('lock', 'wx'), 300)",
+        "setTimeout(() => promises.writeFile('lock', '', { flag: 'wx' }), 300)",
+        // it tries until it has the lock
+        "const tries = setInterval(() => { openSync('lock', 'wx'); clearInterval(tries) }, 50)",
     ] {
         let config = format!(
             "import {{ openSync, promises, rmSync }} from 'node:fs'
-setTimeout(() => {lock}, 300)
+{lock}
 process.on('exit', () => rmSync('lock', {{ force: true }}))
 export default () => ({{}})\n"
         );
@@ -670,33 +672,16 @@ export default () => ({{}})\n"
     }
 }
 
-/// A plugin can take a port or a folder when it first needs it, once in each process. What it takes for
-/// each file fails in Vitest too.
-#[test]
-fn a_plugin_hook_that_takes_the_same_folder_again_fails_a_run_with_many_files() {
-    for make in ["mkdirSync('made')", "promises.mkdir('made')"] {
-        for (limit, code) in [("1", 0), ("Infinity", 1)] {
-            let config = format!(
-                "import {{ mkdirSync, promises }} from 'node:fs'
-let left = {limit}
-try {{ mkdirSync('made'); left = 0 }} catch {{}}
-const plugin = {{
-  name: 'makes-a-folder',
-  transform(_, id) {{ if (/f\\d+.test/.test(id) && left-- > 0) setTimeout(() => {make}, 1) }},
-}}
-export default () => ({{ plugins: [plugin] }})\n"
-            );
-            let run = run_with_many_files(&config);
-            assert_eq!(run.code, Some(code), "{limit} {make}: {}", run.all());
-        }
-    }
-}
-
 /// The handler of a config takes what fails beside it, not that the config itself cannot be loaded.
 #[test]
 fn a_config_that_fails_ends_the_run_also_when_it_has_a_handler() {
     let plugin = "export default () => ({ plugins: [{ name: 'p', config() { throw new Error('no config') } }] })";
-    for failure in ["throw new Error('no config')", plugin] {
+    // what fails while the process ends does not hide it
+    let twice = "export default () => ({ plugins: [{ name: 'p', configureVitest({ vitest }) {
+  vitest.globTestSpecifications = () => { throw new Error('no config') }
+  vitest.onClose(() => { throw new Error('no end') })
+} }] })";
+    for failure in ["throw new Error('no config')", plugin, twice] {
         // (a run that hangs ends too, without the message)
         let config = format!(
             "process.on('uncaughtException', () => {{}})
