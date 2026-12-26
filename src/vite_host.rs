@@ -309,6 +309,13 @@ fn ask_main_host(message: &Value) -> Result<Value, String> {
     }
 }
 
+/// Whether the user's config has options of `test`: a `vite.config` can be that of an app alone.
+pub fn has_test(resolved: &Path) -> bool {
+    let text = std::fs::read_to_string(resolved).unwrap_or_default();
+    let config: Value = serde_json::from_str(&text).unwrap_or_default();
+    config["hasTest"] == true
+}
+
 /// The `processEnv` changes the host recorded: `(name, Some(value))` set, `(name, None)` removed.
 pub fn process_env(resolved: &Path) -> Option<Vec<(String, Option<String>)>> {
     let text = std::fs::read_to_string(resolved).ok()?;

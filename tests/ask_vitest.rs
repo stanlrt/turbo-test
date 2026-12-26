@@ -419,3 +419,29 @@ fn a_project_of_jest_goes_on() {
     let run = run(&p, &[], &[]);
     assert_eq!(files(&p, &run), ["b.test.js"], "{}", run.all());
 }
+
+/// `vite.config.ts` has the word `test` and no tests: nothing of what Vitest says about it counts.
+#[test]
+fn the_config_of_an_app_changes_nothing_for_jest() {
+    let app = "process.env.LEAK = '1'
+export default ({ mode }) => ({ root: './src', define: { T: mode === 'test' } })\n";
+    let jest = "module.exports = { testEnvironment: 'jsdom', setupFilesAfterEnv: ['<rootDir>/setup.js'], testTimeout: 100 }\n";
+    let test = "test('x', () => {
+  expect([typeof document, globalThis.ready, process.env.LEAK]).toEqual(['object', 1, undefined])
+})
+test('slow', async () => { await new Promise((done) => setTimeout(done, 400)) })\n";
+    let p = project("app", "", &[("a.test.js", test), ("src/b.test.js", test)]);
+    std::fs::remove_file(p.dir.join("vitest.config.ts")).unwrap();
+    p.file("package.json", "{}\n");
+    p.file("vite.config.ts", app);
+    p.file("jest.config.js", jest);
+    p.file("setup.js", "globalThis.ready = 1\n");
+    let run = run(&p, &[], &[]);
+    assert_eq!(
+        files(&p, &run),
+        ["a.test.js", "src/b.test.js"],
+        "{}",
+        run.all()
+    );
+    assert_eq!(passed(&run), ["x", "x"], "{}", run.all());
+}

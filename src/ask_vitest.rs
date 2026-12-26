@@ -71,14 +71,26 @@ pub fn read_config(raw: &[String], cwd: &Path) {
     if is_named || doubts.is_empty() {
         return;
     }
+    ask(&doubts, &flags, cwd);
+}
+
+/// Take the settings from the project's Vitest, unless its config is that of an app beside Jest.
+fn ask(doubts: &[Doubt], flags: &Flags, cwd: &Path) {
     let resolved = crate::vite_host::resolve(cwd, flags.given(true), &host_folder());
+    let is_beside_jest = is_beside_jest(flags, cwd);
     let adopted = resolved.and_then(|path| {
-        crate::resolved_config::adopt(&path)?;
-        Ok(path)
+        let is_of_vitest = !is_beside_jest || crate::vite_host::has_test(&path);
+        if is_of_vitest {
+            crate::resolved_config::adopt(&path)?;
+            take_process_env(&path);
+        }
+        Ok(is_of_vitest)
     });
-    match adopted {
-        Ok(path) => take_process_env(&path),
-        Err(error) => without_vitest(&doubts, &short(&error), is_beside_jest(&flags, cwd)),
+    if adopted != Ok(true) {
+        crate::vite_host::shutdown();
+    }
+    if let Err(error) = adopted {
+        without_vitest(doubts, &short(&error), is_beside_jest);
     }
 }
 
@@ -161,7 +173,8 @@ fn is_beside_jest(flags: &Flags, cwd: &Path) -> bool {
     !is_of_vitest && jest_config_text_in(root).is_some()
 }
 
-/// Whether the word `test` is in the text: without it the config of an app has no tests.
+/// Whether the word `test` is in the text. Without it the config of an app has no tests, and with it the
+/// answer of Vitest tells (`vite_host::has_test`).
 fn names_test(text: &str) -> bool {
     let mut words = text.split(|it: char| !it.is_alphanumeric() && it != '_' && it != '$');
     words.any(|word| word == "test")

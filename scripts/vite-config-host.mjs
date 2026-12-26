@@ -250,7 +250,7 @@ const envBefore = { ...process.env };
 process.env.TEST = "true";
 process.env.VITEST = "true";
 process.env.NODE_ENV ??= "test";
-const vitest = await vitestNode.createVitest("test", {
+const given = {
   ...(root && { root }),
   ...(environment && { environment }),
   config: configFile,
@@ -259,7 +259,8 @@ const vitest = await vitestNode.createVitest("test", {
   watch: false,
   run: true,
   reporters: [],
-}, { plugins: serve ? [cacheKeyListener, globalsListener] : [globalsListener], server: { watch: null } });
+};
+const vitest = await vitestNode.createVitest("test", given, { plugins: serve ? [cacheKeyListener, globalsListener] : [globalsListener], server: { watch: null } });
 // The runner measures coverage, not Vitest.
 const coverageEnabled = Boolean(vitest.config?.coverage?.enabled);
 if (coverageEnabled) vitest.config.coverage.enabled = false;
@@ -306,7 +307,7 @@ try {
     for (const key of new Set([...Object.keys(envBefore), ...Object.keys(process.env)])) {
       if (envBefore[key] !== process.env[key]) processEnv[key] = process.env[key] ?? null;
     }
-    const config = { schema: "jos-vitest-config/2", vitest: vitestNode.version ?? null, vite: vitestNode.viteVersion, root: vitest.config.root, processEnv, globalSetup: hasGlobalSetup(vitest), seed: shownSeed(), coverage: serialiseCoverage(vitest.config.coverage), projects };
+    const config = { schema: "jos-vitest-config/2", vitest: vitestNode.version ?? null, vite: vitestNode.viteVersion, root: vitest.config.root, hasTest: Object.keys(rootTest).some((key) => !(key in given)), processEnv, globalSetup: hasGlobalSetup(vitest), seed: shownSeed(), coverage: serialiseCoverage(vitest.config.coverage), projects };
     if (!serve && !hold) process.stdout.write(JSON.stringify(config, null, 1));
     else tell(config);
     process.off("uncaughtException", tellFailure);
