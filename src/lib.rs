@@ -10,6 +10,7 @@ pub mod async_hooks;
 pub mod async_process;
 pub mod blocklist;
 pub mod brotli_stream;
+pub(crate) mod bundle_inputs;
 pub mod bundler;
 mod ca_certs;
 pub mod canon;

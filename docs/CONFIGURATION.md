@@ -65,6 +65,13 @@ The startup blob (window or framework-only) is saved in the build's cache direct
 later runs: a rebuilt blob is not byte-identical, and V8 rejects module bytecode caches made
 against another blob, so without it every run recompiled its modules.
 
+**Package bundles.** The files of a package are loaded as one bundle, which is cached. The bundle
+records its files and the paths that were tried to find them, and is made again when one of them
+changes, so a package edited in place runs as edited. A package that was only installed again
+keeps its bundle. An edit that keeps a file's size and its modification time is seen on Linux and
+macOS, which also record when a file changed; Windows does not, so there clear the cache folder
+(`TURBO_CACHE_DIR`) after such an edit.
+
 **Zero-delay timers** (on by default). A real `setTimeout(fn, 0)` (or any delay below 1 ms) takes
 0 ms of the clock, as in turbo-test 0.4.2, which is faster for timer-heavy suites. It keeps the
 order of Node's 1 ms timer (#237): a setImmediate or MessageChannel message queued alongside it
