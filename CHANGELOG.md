@@ -96,6 +96,7 @@ All notable changes to `@miaskiewicz/turbo-test`. Format based on
 - The process that loads the config ends with the runner, also when the runner is killed while the config does not come to
   an end, and leaves no folder behind. A config sees the command line of Vitest in `process.argv`.
 - An error that the process of the config does not catch while the tests run fails the run, as in Vitest.
+- `test.env` of the config reaches the projects that do not extend it, too.
 - `globals: false` counts in a project that is a function or has a config file of its own.
 - A test file that several of `test.projects` select runs in each of them, with its options, and the reports name the
   project. Before, it ran once, or the run stopped. `--since-last-run` keeps the failure of one project when the file passes in another.

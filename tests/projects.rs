@@ -60,6 +60,26 @@ fn seen_by(name: &str) -> String {
     format!("(globalThis.seen ??= []).push('{name}')\n")
 }
 
+/// Vitest gives it to the workers of all projects.
+#[test]
+fn env_of_the_config_reaches_a_project_that_does_not_extend_it() {
+    let config = "export default { test: { env: { NAME: 'root' }, projects: ['pk/*',
+  { extends: false, test: { name: 'in', include: ['a.test.ts'] } },
+  { extends: false, test: { name: 'own', include: ['a.test.ts'], env: { NAME: 'own' } } }] } }\n";
+    let files = [
+        ("a.test.ts", SEEN),
+        ("pk/x/x.test.ts", SEEN),
+        ("pk/x/package.json", "{ \"name\": \"x\" }\n"),
+    ];
+    let p = project("env", config, &files);
+    let expected = [
+        "a.test.ts: own undefined=passed",
+        "a.test.ts: root undefined=passed",
+        "x.test.ts: root undefined=passed",
+    ];
+    check(&p, 0, &expected);
+}
+
 /// `b` is excluded in one project only, and `root` and `dir` are the folders of the others.
 #[test]
 fn a_file_runs_in_each_project_that_selects_it() {

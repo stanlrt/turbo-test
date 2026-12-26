@@ -195,7 +195,8 @@ function serialiseProject(project, specs) {
     testTimeout: serialiseLimit(test.testTimeout),
     hookTimeout: serialiseLimit(test.hookTimeout),
     teardownTimeout: test.teardownTimeout,
-    env: serialiseEnv(worker.env),
+    // (those of the root reach every project, also one that does not extend it)
+    env: serialiseEnv({ ...vitest.config.env, ...worker.env }),
     defines: serialiseDefines(worker),
     unstubEnvs: test.unstubEnvs,
     unstubGlobals: test.unstubGlobals,
