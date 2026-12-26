@@ -2603,24 +2603,6 @@ fn run_vite_host(raw: &[String], cwd: &Path) {
     }
 }
 
-/// The settings every resolved project must share: the runner applies them run-wide.
-fn resolved_shared_number(
-    resolved: &crate::resolved_config::Resolved,
-    key: &str,
-) -> Result<Option<String>, String> {
-    let values: std::collections::BTreeSet<String> = resolved
-        .projects
-        .iter()
-        .filter_map(|p| p.raw.get(key).map(|v| v.to_string()))
-        .collect();
-    if values.len() > 1 {
-        return Err(format!(
-            "resolved projects differ in {key} ({values:?}); unsupported"
-        ));
-    }
-    Ok(values.into_iter().next())
-}
-
 /// A `retry` that would do something else than in Vitest.
 fn check_resolved_retry(
     resolved: &crate::resolved_config::Resolved,
@@ -2657,16 +2639,6 @@ fn resolved_config_env(
     env: &mut Vec<(&'static str, String)>,
     forward: &mut Vec<String>,
 ) -> Result<(), String> {
-    for key in ["testTimeout", "hookTimeout", "maxConcurrency"] {
-        let flag = format!("--{key}");
-        if has_flag(forward, &flag) {
-            continue;
-        }
-        if let Some(value) = resolved_shared_number(resolved, key)? {
-            forward.push(flag);
-            forward.push(value);
-        }
-    }
     if !has_flag(forward, "--bail") {
         let bails: std::collections::BTreeSet<usize> = resolved
             .projects

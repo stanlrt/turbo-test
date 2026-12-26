@@ -2545,6 +2545,16 @@ fn push_sequence(sequence: &serde_json::Value, parts: &mut Vec<String>) {
     }
 }
 
+/// The limits of a project as a JS object: JSON has no `Infinity`, which the host writes as a string.
+fn limits_of(raw: &serde_json::Value) -> String {
+    let limits = ["testTimeout", "hookTimeout", "maxConcurrency"].map(|key| match &raw[key] {
+        serde_json::Value::String(it) if it == "Infinity" => format!("{key}: Infinity"),
+        serde_json::Value::Number(it) => format!("{key}: {it}"),
+        _ => format!("{key}: undefined"),
+    });
+    format!("{{ {} }}", limits.join(", "))
+}
+
 /// The runtime literal of a resolved project: the same fields [`runtime_config_literal_with`]
 /// reads from config text, taken from the values Vitest resolved.
 fn resolved_runtime_config_literal(project: &crate::resolved_config::Project) -> String {
@@ -2575,6 +2585,7 @@ fn resolved_runtime_config_literal(project: &crate::resolved_config::Project) ->
             parts.push(format!("{key}: {value}"));
         }
     }
+    parts.push(format!("limits: {}", limits_of(raw)));
     push_test_settings(raw, &mut parts);
     // Vitest runs on Node's timers: a zero delay is clamped like any other unless the run asks
     // for zero-delay scheduling explicitly.
@@ -17840,13 +17851,16 @@ fn run_until_settled(scope: &mut v8::PinScope, promise: v8::Local<v8::Promise>) 
     if let Some(handled) = v8::Function::builder(ignore_rejection).build(scope) {
         let _ = promise.catch(scope, handled);
     }
-    let millis = eval_string(scope, "String(globalThis.__TT_DEFAULT_TIMEOUT ?? 5000)")
-        .and_then(|value| value.parse::<f64>().ok())
-        .map_or(5000, |value| match value.min(36_000.0) as u64 {
-            0 => 36_000,
-            millis => millis,
-        })
-        .saturating_mul(100);
+    let millis = eval_string(
+        scope,
+        "String(globalThis.__TT_DEFAULT_TIMEOUT ?? globalThis.__ttLimits?.testTimeout ?? 5000)",
+    )
+    .and_then(|value| value.parse::<f64>().ok())
+    .map_or(5000, |value| match value.min(36_000.0) as u64 {
+        0 => 36_000,
+        millis => millis,
+    })
+    .saturating_mul(100);
     let deadline = std::time::Instant::now() + std::time::Duration::from_millis(millis);
     let global = scope.get_current_context().global(scope);
     loop {

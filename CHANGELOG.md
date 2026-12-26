@@ -89,6 +89,8 @@ All notable changes to `@miaskiewicz/turbo-test`. Format based on
   encoding in `node:crypto`. A text that only begins like a PEM is refused at once, however long it is.
 - `root` of the config and `--root` are the folder of the run, and each of `test.projects` has its own aliases, where
   Vite resolves the config.
+- `root` of the config and `--root` are the folder of the run, and each of `test.projects` has its own aliases,
+  `testTimeout`, `hookTimeout` and `maxConcurrency`, where Vite resolves the config.
 - `test.globals: false` in a Vitest config hides `describe`, `it`, `expect`, `vi` and the other globals, as in
   Vitest. A test file that uses them without an import fails then: import them from `vitest`, remove the
   option or pass `--globals`. Without the option the globals are still there.

@@ -83,6 +83,9 @@ const serialiseNamePattern = (pattern) => pattern && { source: pattern.source, f
 // (JSON has no functions and no regular expressions: whether there is a condition)
 const serialiseRetry = (retry) => (retry && typeof retry === "object" ? { ...retry, condition: retry.condition !== undefined } : retry);
 
+// (JSON has no infinity)
+const serialiseLimit = (limit) => (limit === Infinity ? "Infinity" : limit);
+
 // The variables of `.env` files and of the option `env`, as process.env holds them in a worker
 const FLAGS = ["DEV", "PROD", "SSR"];
 const serialiseEnv = (env) =>
@@ -154,8 +157,8 @@ function serialiseProject(project, specs) {
     globalsOff: isGlobalsOff(project),
     setupFiles: test.setupFiles,
     globalSetup: test.globalSetup,
-    testTimeout: test.testTimeout,
-    hookTimeout: test.hookTimeout,
+    testTimeout: serialiseLimit(test.testTimeout),
+    hookTimeout: serialiseLimit(test.hookTimeout),
     teardownTimeout: test.teardownTimeout,
     env: serialiseEnv(worker.env),
     defines: serialiseDefines(worker),

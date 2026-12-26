@@ -990,7 +990,9 @@ function __ttApplyJestFields(cfg) {
 }
 globalThis.__ttApplyConfig = (cfg) => {
   if (!cfg || typeof cfg !== 'object') return;
-  const { fakeTimers, zeroDelayTimers, jestFakeTimers, jestAutomock, jestTestTimeout, ...rest } = cfg;
+  const { fakeTimers, zeroDelayTimers, jestFakeTimers, jestAutomock, jestTestTimeout, limits, ...rest } = cfg;
+  // (`testTimeout`, `hookTimeout` and `maxConcurrency` of the file's project; a flag wins)
+  globalThis.__ttLimits = limits;
   __ttApplyJestFields(cfg);
   if (typeof zeroDelayTimers === 'boolean') __ttZeroDelay = zeroDelayTimers;
   if (fakeTimers && typeof fakeTimers === 'object') __ttConfig.fakeTimers = Object.assign(__ttConfigDefaults().fakeTimers, fakeTimers);
@@ -10846,12 +10848,13 @@ function __defaultTimeout() {
   if (typeof globalThis.__TT_JEST_TIMEOUT === 'number') return globalThis.__TT_JEST_TIMEOUT;
   // vitest's withTimeout treats `<= 0 || Infinity` as "no timeout" (turbo-test#273); honour an
   // explicit 0 or Infinity from __TT_DEFAULT_TIMEOUT and fall back to 5 s otherwise.
-  const raw = globalThis.__TT_DEFAULT_TIMEOUT;
-  if (raw !== undefined && raw !== null && raw !== '') {
-    const n = Number(raw);
-    if (!Number.isNaN(n)) return n;
-  }
-  return 5000;
+  return __limitOf(globalThis.__TT_DEFAULT_TIMEOUT, 'testTimeout', 5000);
+}
+// the flag's limit, else that of the file's project; `fallback` when neither is a number
+function __limitOf(flag, name, fallback) {
+  const raw = flag ?? globalThis.__ttLimits?.[name];
+  const n = raw === undefined || raw === null || raw === '' ? NaN : Number(raw);
+  return Number.isNaN(n) ? fallback : n;
 }
 // Collect a test into the current suite. Under `includeTaskLocation` it records where it was
 // registered from (`[line, column]` in the test file, native `__ttCallSite`, #63).
@@ -11474,7 +11477,7 @@ function __limitConcurrency(concurrency) {
 }
 // `maxConcurrency` (host → __TT_MAX_CONCURRENCY; vitest's default 5)
 function __maxConcurrency() {
-  const n = Number(globalThis.__TT_MAX_CONCURRENCY);
+  const n = Number(globalThis.__TT_MAX_CONCURRENCY ?? globalThis.__ttLimits?.maxConcurrency);
   return Number.isFinite(n) && n > 0 ? n : 5;
 }
 // vitest's limitMaxConcurrency (each hook, test function and handler) and limitTestConcurrency
@@ -11504,12 +11507,7 @@ function __hookTimeout(own) {
   // vitest's withTimeout treats `<= 0 || Infinity` as "no timeout" (turbo-test#268), so
   // honour an explicit 0 or Infinity from __TT_HOOK_TIMEOUT; only fall back to the 10 s
   // default when nothing was set (or the value does not parse as a number).
-  const raw = globalThis.__TT_HOOK_TIMEOUT;
-  if (raw !== undefined && raw !== null && raw !== '') {
-    const n = Number(raw);
-    if (!Number.isNaN(n)) return n;
-  }
-  return 10000;
+  return __limitOf(globalThis.__TT_HOOK_TIMEOUT, 'hookTimeout', 10000);
 }
 // the contexts' AbortControllers: a beforeEach / afterEach / handler timing out aborts its test's
 // signal with the error (vitest's abortIfTimeout)

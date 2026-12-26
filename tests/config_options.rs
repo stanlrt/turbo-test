@@ -1140,6 +1140,24 @@ export default {{ test: {{ projects: [{}, {}] }} }}\n",
     }
 }
 
+#[test]
+fn each_project_has_its_own_timeout() {
+    let config = "export default { test: { projects: [
+  { test: { name: 'one', include: ['a.test.ts'], testTimeout: 50 } },
+  { test: { name: 'two', include: ['b.test.ts'], testTimeout: Infinity } }] } }\n";
+    let slow = "import { it } from 'vitest'
+it('slow', () => new Promise((done) => setTimeout(done, 400)))\n";
+    let files = [("a.test.ts", slow), ("b.test.ts", slow)];
+    let p = project("timeouts", config, &files);
+    for mode in VITE_MODES {
+        let own = ["a.test.ts: slow=failed", "b.test.ts: slow=passed"];
+        assert_eq!(outcome(&p, mode, &[], &[]).1, own, "{mode}");
+        let flag = ["a.test.ts: slow=passed", "b.test.ts: slow=passed"];
+        let all = outcome(&p, mode, &["--testTimeout=3000"], &[]);
+        assert_eq!(all.1, flag, "{mode}");
+    }
+}
+
 /// Options of the config by other means than a literal in `test`.
 #[test]
 fn literal_options_are_those_of_test() {
