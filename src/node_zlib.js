@@ -72,13 +72,19 @@ function __zlibParams(options, windowBits) {
   const strategy = __zlibRange(options.strategy, 'options.strategy', 0, 4, 0);
   return new Uint32Array([
     __zlibKeys.windowBits, windowBits, __zlibKeys.memLevel, memLevel, __zlibKeys.strategy, strategy,
-    __zlibKeys.rejectGarbageAfterEnd, Number(options.rejectGarbageAfterEnd === true),
   ]);
 }
-// With it any byte after the end of the stream is an ERR_TRAILING_JUNK_AFTER_STREAM_END error;
-// another gzip member is one too.
-function __zlibCheckGarbage({ rejectGarbageAfterEnd: value }) {
-  if (value !== undefined && typeof value !== 'boolean') throw __zlibError(TypeError, 'ERR_INVALID_ARG_TYPE', `The "options.rejectGarbageAfterEnd" property must be of type boolean. Received ${__bufferReceived(value)}`);
+// rejectGarbageAfterEnd as the native side takes it: bytes after the end of the stream are ignored
+// (0) or an ERR_TRAILING_JUNK_AFTER_STREAM_END error, for Node 24 (1) also when they are another gzip
+// member, which Node 22 (2) reads. Node 22 ignores a value that is no boolean.
+const __zlibNewer = () => globalThis.__ttNodeFeatures >= 24;
+function __zlibGarbage({ rejectGarbageAfterEnd: value }) {
+  __zlibCheckGarbage(value);
+  if (value !== true) return 0;
+  return __zlibNewer() ? 1 : 2;
+}
+function __zlibCheckGarbage(value) {
+  if (__zlibNewer() && value !== undefined && typeof value !== 'boolean') throw __zlibError(TypeError, 'ERR_INVALID_ARG_TYPE', `The "options.rejectGarbageAfterEnd" property must be of type boolean. Received ${__bufferReceived(value)}`);
 }
 // Node's Zstd params check: keys up to the mode's highest ZSTD_c_* / ZSTD_d_* constant, number or
 // boolean values. A value of -1 leaves the parameter unset, as in Node.
@@ -152,9 +158,9 @@ function __zlibCloseHandle(stream) {
 // first frame and takes what a cut one gives.
 function __zlibOpen(stream) {
   const zstd = stream._zstd;
-  return zstd
-    ? globalThis.__ttZstdOpen(stream._zlibMode, stream._params, zstd.pledged, zstd.dictionary, globalThis.__ttNodeFeatures >= 24)
-    : globalThis.__ttZlibOpen(stream._zlibMode, __zlibNativeLevel(stream._level), stream._params, stream._dictionary);
+  if (zstd) return globalThis.__ttZstdOpen(stream._zlibMode, stream._params, zstd.pledged, zstd.dictionary, __zlibNewer());
+  const params = new Uint32Array([...stream._params, __zlibKeys.rejectGarbageAfterEnd, stream._garbage]);
+  return globalThis.__ttZlibOpen(stream._zlibMode, __zlibNativeLevel(stream._level), params, stream._dictionary);
 }
 // The native state (hundreds of kilobytes for a compressor) is made at the first use, so a stream
 // that is never written costs nothing. `_handle` is undefined until then, and null once closed.
@@ -211,13 +217,14 @@ function __ZlibBase(options, mode) {
   const chunkSize = __zlibChunkSize(options);
   const [flush, finishFlush] = __zlibFlushOptions(options, mode);
   const maxOutputLength = __zlibMaxOutput(options);
-  __zlibCheckGarbage(options);
+  const garbage = __zlibGarbage(options);
   __Transform.call(this, options);
   this._zlibMode = mode;
   this._level = level;
   this._strategy = mode < 8 ? options.strategy || 0 : undefined;
   this._chunkSize = chunkSize;
   this._params = params;
+  this._garbage = garbage;
   this._zstd = zstd;
   this._dictionary = dictionary;
   this._writeFlush = flush;
@@ -320,10 +327,12 @@ function __zlibAsync(ctor) {
     stream.end(__zlibIsArrayBuffer(input) ? new Uint8Array(input) : input);
   };
 }
+// Node 22's sync helpers do not look at bytes after the end.
+const __zlibSyncOptions = (options) => (__zlibNewer() || Object(options) !== options ? options : Object.create(options, { rejectGarbageAfterEnd: { value: undefined } }));
 function __zlibSync(ctor) {
   return function(input, options) {
     const bytes = __zlibBytes(input);
-    const stream = new ctor(options);
+    const stream = new ctor(__zlibSyncOptions(options));
     __zlibLimit(stream);
     const { output, error } = __zlibStep(stream, (handle) => globalThis.__ttZlibWrite(handle, bytes, stream._finishFlush));
     __zlibCloseHandle(stream);

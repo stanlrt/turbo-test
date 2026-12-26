@@ -9,7 +9,7 @@
 //! window are clamped as libbrotli sanitizes them. A decoder error carries Node's code, `ERR_`
 //! plus libbrotli's error name (`ERR__ERROR_FORMAT_PADDING_2`), and its negative errno; input
 //! that ends inside a stream is Z_BUF_ERROR "unexpected end of file"; bytes after a finished
-//! stream are ignored.
+//! stream stay unread, which its handle reports or ignores.
 
 use crate::zlib_stream::{check_room, space, LibraryCodec, ZlibError, FINISH, NO_FLUSH};
 use brotli::enc::backward_references::BrotliEncoderParams;

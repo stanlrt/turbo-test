@@ -107,9 +107,12 @@ pub(crate) type Result<T> = std::result::Result<T, ZlibError>;
 
 const GZIP_MAGIC: [u8; 2] = [0x1f, 0x8b];
 
-/// The init param key (with value 1) that turns on Node's `rejectGarbageAfterEnd`: any byte after
-/// the end of the stream is an error, another gzip member too.
+/// The init param key of Node's `rejectGarbageAfterEnd`: with a value other than 0 a byte after the
+/// end of the stream is an error. With `ONE_MEMBER`, as in Node 24, another gzip member is one too;
+/// with `MANY_MEMBERS`, as in Node 22, it is read.
 pub const REJECT_GARBAGE_AFTER_END: u32 = 1 << 16;
+pub const ONE_MEMBER: u32 = 1;
+pub const MANY_MEMBERS: u32 = 2;
 /// The init param keys of zlib's own settings. A window of 0 bits is the default one: 15, or for
 /// Inflate the size the stream's header names.
 pub const WINDOW_BITS: u32 = REJECT_GARBAGE_AFTER_END + 1;
@@ -129,7 +132,7 @@ struct Settings {
     mem_level: i32,
     strategy: Strategy,
     dictionary: Vec<u8>,
-    reject_garbage: bool,
+    single: bool,
 }
 
 /// The value of init param `key`, or `default`.
@@ -161,7 +164,7 @@ impl Settings {
             mem_level: param_in(params, MEM_LEVEL, 8, 1..=9)?,
             strategy: Strategy::try_from(strategy).map_err(|_| ZlibError::Init)?,
             dictionary,
-            reject_garbage: param(params, REJECT_GARBAGE_AFTER_END, 0) == 1,
+            single: param(params, REJECT_GARBAGE_AFTER_END, 0) == ONE_MEMBER,
         })
     }
 
@@ -590,7 +593,7 @@ fn header_fields(buf: &[u8], flags: u8) -> Option<usize> {
 
 /// The gzip header length once `buf` holds all of it, `None` while more is needed.
 fn header_len(buf: &[u8]) -> Result<Option<usize>> {
-    if !GZIP_MAGIC.starts_with(&buf[..buf.len().min(2)]) {
+    if buf.len() >= 2 && !buf.starts_with(&GZIP_MAGIC) {
         return Err(ZlibError::Data("incorrect header check"));
     }
     if buf.len() < 10 {
@@ -701,7 +704,7 @@ impl GzipIn {
 /// The codec Unzip settles on, by the first bytes, which tell gzip from zlib.
 fn unzip_choice(first: &[u8], settings: Settings) -> Codec {
     if first.starts_with(&GZIP_MAGIC) {
-        return Codec::Gunzip(GzipIn::new(settings.window(), settings.reject_garbage));
+        return Codec::Gunzip(GzipIn::new(settings.window(), settings.single));
     }
     Codec::Inflate(Inflater::new(settings))
 }
@@ -714,7 +717,7 @@ impl Codec {
             INFLATE => Codec::Inflate(Inflater::new(settings)),
             INFLATERAW => Codec::Inflate(Inflater::raw(&settings)?),
             GZIP => Codec::Pack(Packer::gzip(settings)),
-            GUNZIP => Codec::Gunzip(GzipIn::new(settings.window(), settings.reject_garbage)),
+            GUNZIP => Codec::Gunzip(GzipIn::new(settings.window(), settings.single)),
             UNZIP => Codec::Unzip(Vec::new(), settings),
             _ => return Err(ZlibError::Mode),
         })
@@ -765,6 +768,14 @@ struct Handle {
     write: Option<Write>,
 }
 
+/// Junk follows `out`, which comes first when there is a next read.
+fn junk_after(out: Vec<u8>, size: usize) -> Result<(Vec<u8>, bool)> {
+    if out.is_empty() || size == usize::MAX {
+        return Err(ZlibError::TrailingJunk);
+    }
+    Ok((out, false))
+}
+
 impl Handle {
     /// The next output of the write at hand, `size` bytes at most; the write is over when it is
     /// less.
@@ -778,7 +789,7 @@ impl Handle {
         check_room(&out)?;
         self.produced = self.produced.saturating_add(out.len());
         if done && self.reject_garbage && !input.is_empty() {
-            return Err(ZlibError::TrailingJunk);
+            return junk_after(out, size);
         }
         Ok((out, done))
     }
@@ -802,13 +813,14 @@ pub fn open_with_dictionary(
     params: &[(u32, u32)],
     dictionary: Vec<u8>,
 ) -> Result<u64> {
+    let reject_garbage = param(params, REJECT_GARBAGE_AFTER_END, 0) != 0;
     if matches!(mode, BROTLI_DECODE | BROTLI_ENCODE) {
-        return Ok(open_library(Box::new(crate::brotli_stream::open(
-            mode, params,
-        )?)));
+        let own = |(key, _): &(u32, u32)| *key != REJECT_GARBAGE_AFTER_END;
+        let params: Vec<_> = params.iter().copied().filter(own).collect();
+        let codec = Box::new(crate::brotli_stream::open(mode, &params)?);
+        return Ok(insert(Codec::Library(codec), reject_garbage));
     }
     let settings = Settings::new(level, params, dictionary)?;
-    let reject_garbage = settings.reject_garbage;
     Ok(insert(Codec::zlib(mode, settings)?, reject_garbage))
 }
 

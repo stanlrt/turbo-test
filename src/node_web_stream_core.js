@@ -66,8 +66,9 @@ const __webStateError = (message, Type = TypeError) => __codecError(Type, 'ERR_I
 const __webThisError = (name) => __codecError(TypeError, 'ERR_INVALID_THIS', `Value of "this" must be of type ${name}`);
 const __webTypeError = (name, expected, value) => __codecError(TypeError, 'ERR_INVALID_ARG_TYPE', `The "${name}" ${name.includes('.') ? 'property' : 'argument'} must be ${expected}. Received ${__bufferReceived(value)}`);
 function __webValueError(name, value, reason = 'is invalid', Type = TypeError) {
-  const shown = typeof value === 'string' ? `'${value}'` : __webShown(value);
-  return __codecError(Type, 'ERR_INVALID_ARG_VALUE', `The ${name.includes('.') ? 'property' : 'argument'} '${name}' ${reason}. Received ${shown}`);
+  const shown = __webShown(value);
+  const cut = shown.length > 128 ? `${shown.slice(0, 128)}...` : shown;
+  return __codecError(Type, 'ERR_INVALID_ARG_VALUE', `The ${name.includes('.') ? 'property' : 'argument'} '${name}' ${reason}. Received ${cut}`);
 }
 function __webShown(value) {
   try { return __util.inspect(value); } catch (_) { return typeof value; }

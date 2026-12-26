@@ -3,11 +3,7 @@
 (() => {
   const LONGEST = 2 ** 31 - 1;
   const reject = (calls, error) => { for (const call of calls) call.reject(error); };
-  function abortError(reason, message = 'The operation was aborted') {
-    const error = reason === undefined ? new Error(message) : new Error(message, { cause: reason });
-    error.name = 'AbortError';
-    return Object.assign(error, { code: 'ABORT_ERR' });
-  }
+  const abortError = (reason, message = undefined) => new __AbortError(message, reason === undefined ? undefined : { cause: reason });
   function booleanOption(options, name) {
     const value = options[name] ?? false;
     if (typeof options[name] !== 'boolean' && options[name] !== undefined) throw __usageTypeError(`options.${name}`, 'property', 'boolean', options[name]);

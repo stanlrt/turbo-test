@@ -684,9 +684,7 @@ function __streamLetGo(stream) {
 function __readableIteratorAbort(stream) {
   if (stream.errored) return stream.errored;
   if (stream.readableEnded) return null;
-  const error = __streamError('ABORT_ERR', 'The operation was aborted');
-  error.name = 'AbortError';
-  return error;
+  return __abortError();
 }
 function __readableIteratorFinish(stream, state, options) {
   if ((state.error || options.destroyOnReturn !== false) && (state.error === undefined || stream._autoDestroy)) {
