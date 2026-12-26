@@ -169,7 +169,7 @@ asks the project's own Vitest once at the start, which costs about a quarter of 
 options that Vitest resolved, `process.env` as the config left it, and each of `test.projects` has its own options.
 The modules are still loaded by turbo-test. A setting that a flag replaces needs no answer.
 
-When Vitest cannot be asked (it is not installed, or older than version 3, there is no Node, or the config throws), the run stops if the setting that is
+When Vitest cannot be asked (it is not installed, there is no Node, or the config throws), the run stops if the setting that is
 no literal could hide tests or failures: `include`, `exclude`, `includeSource`, `dir`, `root`, `projects`, `allowOnly`,
 `testNamePattern`, `tags`, `tagsFilter`, `strictTags`, the coverage thresholds, or a `test` that is unknown as a whole. The
 message has the error of Vitest and the flag that replaces the setting, where there is one. For another setting the

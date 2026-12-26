@@ -253,7 +253,21 @@ const versions = () => {
   const manifest = find("vitest/package.json");
   return { vitest: require(manifest).version, vite: createRequire(manifest)("vite/package.json").version };
 };
-if (!vitest.globTestSpecifications) throw new Error(`Vitest 3 or a later one is needed to read the config, and this is ${versions().vitest}`);
+// Vitest 1 and 2 have other names for these. (They cannot serve modules.)
+if (!serve && !vitest.globTestSpecifications) {
+  const globSpecs = vitest.globTestSpecs ?? vitest.globTestFiles;
+  vitest.globTestSpecifications = async (filters) => (await globSpecs.call(vitest, filters)).map(([project, moduleId, options]) => ({ project, moduleId, pool: options?.pool }));
+  vitest.getRootProject = () => vitest.getCoreWorkspaceProject();
+  for (const project of new Set([vitest.getRootProject(), ...vitest.projects])) {
+    Object.assign(project, {
+      vite: project.server,
+      name: project.getName(),
+      serializedConfig: project.getSerializableConfig(),
+      import: (file) => project.runner.executeFile(file),
+      provide: project.provide.bind(project),
+    });
+  }
+}
 const unsupported = serve ? missingApi(vitest.projects, versions) : undefined;
 try {
   if (unsupported) {
