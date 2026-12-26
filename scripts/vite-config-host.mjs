@@ -122,6 +122,7 @@ function serialiseProject(project, files) {
     sequence: { shuffle: test.sequence?.shuffle, concurrent: test.sequence?.concurrent, hooks: test.sequence?.hooks, setupFiles: test.sequence?.setupFiles },
     maxConcurrency: test.maxConcurrency,
     retry: test.retry,
+    allowOnly: Boolean(test.allowOnly),
     tags: serialiseTags(test.tags),
     tagsFilter: test.tagsFilter,
     strictTags: test.strictTags,

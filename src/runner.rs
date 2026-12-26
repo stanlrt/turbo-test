@@ -2529,6 +2529,7 @@ fn resolved_runtime_config_literal(project: &crate::resolved_config::Project) ->
         "unstubEnvs",
         "unstubGlobals",
         "dangerouslyIgnoreUnhandledErrors",
+        "allowOnly",
     ] {
         if let Some(value) = raw.get(key).and_then(serde_json::Value::as_bool) {
             parts.push(format!("{key}: {value}"));
@@ -14707,6 +14708,7 @@ fn append_boolean_flags(prelude: &mut String) {
         ("TURBO_SEQUENCE_CONCURRENT", "__TT_SEQUENCE_CONCURRENT"),
         ("TURBO_TEST_SILENT", "__TT_SILENT"),
         ("TURBO_TEST_FORBID_ONLY", "__TT_FORBID_ONLY"),
+        ("TURBO_TEST_ONLY_GIVEN", "__TT_ONLY_GIVEN"),
         // --reporter junit → each test's console output goes to the report (turbo-test#81)
         ("TURBO_CAPTURE_LOGS", "__TT_CAPTURE_LOGS"),
         // vitest's human reporters with colours on (turbo-test#94) → console values and diffs

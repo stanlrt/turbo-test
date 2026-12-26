@@ -1,0 +1,137 @@
+//! Settings of `test` whose silent loss would change which tests run or how: they are read from the
+//! config's syntax tree, and one that cannot be read stops the run.
+
+use crate::config_export::{is_undefined, Config, Gap, Node, Slot};
+use crate::tags_config::literal_json;
+use oxc_allocator::Allocator;
+use oxc_ast::ast::{Expression, UnaryOperator};
+use oxc_parser::Parser;
+use oxc_semantic::SemanticBuilder;
+use oxc_span::{GetSpan, SourceType};
+use std::path::Path;
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Settings {
+    pub allow_only: Option<bool>,
+}
+
+/// Read the settings of the config `text` (the file at `path`), but not those that the command line
+/// has (`given`).
+pub fn read(text: &str, path: &Path, given: impl Fn(&str) -> bool) -> Result<Settings, String> {
+    if !["allowOnly"].iter().any(|key| text.contains(key)) {
+        return Ok(Settings::default());
+    }
+    let allocator = Allocator::default();
+    let source_type = SourceType::from_path(path).unwrap_or_default();
+    let parsed = Parser::new(&allocator, text, source_type).parse();
+    if let Some(error) = parsed.errors.first() {
+        return Err(format!("could not parse the config: {error}"));
+    }
+    let program = allocator.alloc(parsed.program);
+    let semantic = SemanticBuilder::new().build(program).semantic;
+    let config = Config::new(&semantic);
+    let reader = Reader {
+        root: config.exported_config(program),
+        config,
+        text,
+        path,
+    };
+    let mut settings = Settings::default();
+    if !given("allowOnly") {
+        settings.allow_only = reader.allow_only()?;
+    }
+    Ok(settings)
+}
+
+struct Reader<'s, 'a> {
+    config: Config<'s, 'a>,
+    root: Result<Node<'a>, Gap>,
+    text: &'a str,
+    path: &'s Path,
+}
+
+impl<'a> Reader<'_, 'a> {
+    /// The value of `test.<key>`; `None` when nothing in the file sets it.
+    fn value(&self, key: &'static str) -> Result<Option<&'a Expression<'a>>, Gap> {
+        let slot = self.config.setting(self.root, key);
+        if let Some(gap) = self.may_set(&slot, key) {
+            return Err(gap);
+        }
+        let mut last = None;
+        for value in slot.values {
+            match self.config.settle(value)? {
+                node if is_undefined(node) => {}
+                Node::Value(value) => last = Some(value),
+                node => return Err(Gap::unfollowed(node)),
+            }
+        }
+        Ok(last)
+    }
+
+    /// A gap that can replace the values, when the file names the setting.
+    fn may_set(&self, slot: &Slot<'a>, key: &'static str) -> Option<Gap> {
+        let decides = slot.values.is_empty() || slot.gap_is_last;
+        slot.gap
+            .filter(|gap| decides && !gap.imported && self.config.names(key))
+    }
+
+    fn unread(&self, gap: Gap, key: &str, flag: &str) -> String {
+        let why = gap.why(self.text, self.path);
+        format!("cannot read test.{key} from the config: {why}. Pass {flag} on the command line instead")
+    }
+
+    /// Whether the config sets `test.<key>` to `undefined`: that replaces Vitest's default, unless
+    /// `mergeConfig` gets it, which leaves it out.
+    fn is_undefined(&self, key: &'static str) -> bool {
+        let slot = self.config.setting(self.root, key);
+        let value = slot.values.first().map(|it| self.config.settle(*it));
+        let is_only = slot.values.len() == 1 && slot.gap.is_none();
+        is_only && matches!(value, Some(Ok(node)) if is_undefined(node))
+    }
+
+    fn allow_only(&self) -> Result<Option<bool>, String> {
+        let unread = |gap| self.unread(gap, "allowOnly", "--allowOnly or --no-allowOnly");
+        let Some(value) = self.value("allowOnly").map_err(unread)? else {
+            return Ok(self.is_undefined("allowOnly").then_some(false));
+        };
+        let known = truth(value, self.text).map(Some);
+        known.ok_or_else(|| unread(Gap::unfollowed(Node::Value(value))))
+    }
+}
+
+/// The truth of a scalar literal, `undefined`, `process.env.NAME`, `!` before one of these, and
+/// `a ? b : c` of them.
+fn truth(value: &Expression, text: &str) -> Option<bool> {
+    match value.get_inner_expression() {
+        Expression::ConditionalExpression(it) => match truth(&it.test, text)? {
+            true => truth(&it.consequent, text),
+            false => truth(&it.alternate, text),
+        },
+        Expression::UnaryExpression(it) if it.operator == UnaryOperator::LogicalNot => {
+            truth(&it.argument, text).map(|truth| !truth)
+        }
+        Expression::StaticMemberExpression(it) => {
+            let object = it.object.span().source_text(text);
+            let value = std::env::var_os(it.property.name.as_str());
+            (object == "process.env").then(|| value.is_some_and(|value| !value.is_empty()))
+        }
+        other => literal_truth(other),
+    }
+}
+
+fn literal_truth(value: &Expression) -> Option<bool> {
+    if is_undefined(Node::Value(value)) {
+        return Some(false);
+    }
+    match literal_json(value)? {
+        serde_json::Value::Bool(it) => Some(it),
+        serde_json::Value::Null => Some(false),
+        serde_json::Value::Number(it) => Some(it.as_f64() != Some(0.0)),
+        serde_json::Value::String(it) => Some(!it.is_empty()),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+#[path = "test_settings_tests.rs"]
+mod tests;

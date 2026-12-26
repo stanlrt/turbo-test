@@ -4,7 +4,7 @@
 //! never a guess: unread definitions and an unread `strictTags` fail the tests that have a tag
 //! which is not among the known ones, an unread `tagsFilter` stops the run.
 
-use crate::config_export::{is_undefined, node_span, Config, Gap, Node, Slot, TestTags};
+use crate::config_export::{is_undefined, node_span, place, Config, Gap, Node, Slot, TestTags};
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{Expression, ObjectExpression, ObjectPropertyKind, UnaryOperator};
 use oxc_parser::Parser;
@@ -61,7 +61,7 @@ pub fn read(text: &str, path: &Path) -> Result<TagsConfig, String> {
     let reader = Reader {
         config: Config::new(&semantic),
         text,
-        file: path.file_name().unwrap_or_default().to_string_lossy(),
+        path,
     };
     let (root, projects) = reader.config.tests(program);
     reader.settings(&root, &projects)
@@ -70,7 +70,7 @@ pub fn read(text: &str, path: &Path) -> Result<TagsConfig, String> {
 struct Reader<'s, 'a> {
     config: Config<'s, 'a>,
     text: &'a str,
-    file: std::borrow::Cow<'s, str>,
+    path: &'s Path,
 }
 
 impl<'a> Reader<'_, 'a> {
@@ -94,20 +94,12 @@ impl<'a> Reader<'_, 'a> {
         Ok(config)
     }
 
-    /// `file:line:column` of an offset.
     fn place(&self, at: u32) -> String {
-        let before = &self.text[..at as usize];
-        let line = before.matches('\n').count() + 1;
-        let column = before.chars().rev().take_while(|c| *c != '\n').count() + 1;
-        format!("{}:{line}:{column}", self.file)
+        place(self.text, self.path, at)
     }
 
     fn unseen(&self, gap: Gap) -> String {
-        let why = match gap.imported {
-            true => "comes from another module, which this runner does not read",
-            false => "is code that this runner does not follow (it parses the config and does not run it)",
-        };
-        format!("{} {why}", self.place(gap.at))
+        gap.why(self.text, self.path)
     }
 
     /// `why` with the place of `node`.
@@ -303,7 +295,7 @@ fn string_value(expr: &Expression) -> Option<String> {
 /// A literal of the config as JSON: strings (templates without substitutions too), numbers,
 /// `Infinity` (the string "Infinity": JSON has none), booleans, `null`, and arrays and objects of
 /// those.
-fn literal_json(expr: &Expression) -> Option<serde_json::Value> {
+pub(crate) fn literal_json(expr: &Expression) -> Option<serde_json::Value> {
     match expr.get_inner_expression() {
         Expression::ArrayExpression(list) => list
             .elements

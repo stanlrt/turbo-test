@@ -91,6 +91,7 @@ pub(crate) mod runtime_sources;
 pub mod structured_clone;
 mod svgr;
 mod tags_config;
+mod test_settings;
 pub mod text_decoder;
 pub mod transform;
 pub mod ts_strip;

@@ -12298,6 +12298,12 @@ function __ttInstallComputedStyle() {
   if (globalThis.__ttInstallJsdomComputedStyle) globalThis.__ttInstallJsdomComputedStyle();
 }
 
+// The flag, else the `allowOnly` of the file's project, else vitest's default.
+const __onlyForbidden = () => {
+  const { allowOnly } = __ttConfig;
+  if (globalThis.__TT_ONLY_GIVEN || allowOnly === undefined) return !!globalThis.__TT_FORBID_ONLY;
+  return !allowOnly;
+};
 globalThis.__tt = {
   hasOnly: false,
   // Skipped/todo describe blocks seen in this file (they register nothing in `root`).
@@ -12331,7 +12337,7 @@ globalThis.__tt = {
     }
     // allowOnly off (host → __TT_FORBID_ONLY: --no-allowOnly, or vitest's default on CI): each
     // `.only` task fails in place, as vitest's `checkAllowOnly` (turbo-test#76).
-    if (this.hasOnly) __interpretOnly(root, false, !!globalThis.__TT_FORBID_ONLY);
+    if (this.hasOnly) __interpretOnly(root, false, __onlyForbidden());
     const waited = __loop.waited;
     this.concurrent = false;
     await runSuite(root, [], summary);

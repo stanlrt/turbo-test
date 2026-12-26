@@ -2844,6 +2844,10 @@ fn apply_cli_prelude(opts: &Options) -> Option<i32> {
     if !opts.allow_only.unwrap_or_else(|| !crate::ci::is_ci_env()) {
         std::env::set_var("TURBO_TEST_FORBID_ONLY", "1");
     }
+    // the flag wins over the `allowOnly` of a resolved project
+    if opts.allow_only.is_some() {
+        std::env::set_var("TURBO_TEST_ONLY_GIVEN", "1");
+    }
     None
 }
 

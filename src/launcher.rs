@@ -2701,7 +2701,7 @@ fn plan_files(
         }
         Ok(files)
     } else {
-        if let Err(error) = push_config_literals(&cwd, forced.as_deref(), &forward, &mut env) {
+        if let Err(error) = push_config_literals(&cwd, forced.as_deref(), &mut forward, &mut env) {
             return Plan {
                 env,
                 messages: vec![error],
@@ -3636,16 +3636,45 @@ fn push_config_env(
     }
 }
 
-/// The config reads that can reject the run: the ts-jest mapper, and the test tags (their
+/// The config reads that can reject the run: the ts-jest mapper, the test tags and settings (their
 /// errors are worded as the CLI prints them).
 fn push_config_literals(
     cwd: &Path,
     forced: Option<&Path>,
-    forward: &[String],
+    forward: &mut Vec<String>,
     env: &mut Vec<(&'static str, String)>,
 ) -> Result<(), String> {
     push_ts_jest_mapper(cwd, forced, env)?;
-    push_tags_env(cwd, forced, forward, env).map_err(|error| format!("turbo-test: {error}"))
+    push_tags_env(cwd, forced, forward, env)
+        .and_then(|()| push_test_settings(cwd, forced, forward))
+        .map_err(|error| format!("turbo-test: {error}"))
+}
+
+/// The settings of a Vitest config that must not be lost, as the flags that set them.
+fn push_test_settings(
+    cwd: &Path,
+    forced: Option<&Path>,
+    forward: &mut Vec<String>,
+) -> Result<(), String> {
+    let config = find_config(cwd, forced);
+    let source = config
+        .as_ref()
+        .and_then(|c| Some((c, c.source.as_deref()?)));
+    let vitest = source.filter(|(c, path)| forced_jest_default(path, &c.text).is_none());
+    let Some((config, path)) = vitest else {
+        return Ok(());
+    };
+    let given = |key: &str| {
+        let mut flags = forward.iter().filter_map(|flag| flag.split('=').next());
+        flags.any(|flag| matches!((key, flag), ("allowOnly", "--allowOnly" | "--no-allowOnly")))
+    };
+    let settings = crate::test_settings::read(&config.text, path, given)?;
+    let allow_only = settings.allow_only.map(|allow| match allow {
+        true => "--allowOnly",
+        false => "--no-allowOnly",
+    });
+    forward.extend(allow_only.map(String::from));
+    Ok(())
 }
 
 /// Vitest's test tags from the config: `test.tags` (the definitions), `test.tagsFilter` and

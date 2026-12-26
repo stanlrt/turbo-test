@@ -1,0 +1,64 @@
+use super::*;
+
+fn settings(source: &str) -> Result<Settings, String> {
+    read(source, Path::new("vitest.config.ts"), |_| false)
+}
+
+fn test(options: &str) -> Result<Settings, String> {
+    settings(&format!("export default {{ test: {{ {options} }} }}"))
+}
+
+#[test]
+fn allow_only_is_a_boolean_or_a_variable_of_the_environment() {
+    std::env::remove_var("TT_SETTINGS_UNSET");
+    for (value, expected) in [
+        ("true", Some(true)),
+        ("false", Some(false)),
+        ("undefined", Some(false)),
+        ("null", Some(false)),
+        ("0", Some(false)),
+        ("1", Some(true)),
+        ("process.env.TT_SETTINGS_UNSET ? false : true", Some(true)),
+        (
+            "process.env.PATH ? !!process.env.TT_SETTINGS_UNSET : true",
+            Some(false),
+        ),
+        ("!process.env.TT_SETTINGS_UNSET", Some(true)),
+        ("!!process.env.TT_SETTINGS_UNSET", Some(false)),
+        ("!process.env.PATH", Some(false)),
+    ] {
+        let read = test(&format!("allowOnly: {value}")).unwrap();
+        assert_eq!(read.allow_only, expected, "{value}");
+    }
+    assert_eq!(test("").unwrap(), Settings::default());
+}
+
+#[test]
+fn a_setting_that_cannot_be_read_stops_the_run_unless_the_flag_is_given() {
+    let source = "export default { test: { allowOnly: check() } }";
+    for unread in [
+        source,
+        "export default { test: { allowOnly: {} } }",
+        "export default { test: { allowOnly: true, ...(CI ? { allowOnly: false } : {}) } }",
+        "export default (env) => { if (env) return { test: { allowOnly: false } }; return {} }",
+    ] {
+        let error = settings(unread).unwrap_err();
+        assert!(error.contains("cannot read test.allowOnly from the config: vitest.config.ts:1:"));
+        assert!(
+            error.contains("Pass --allowOnly or --no-allowOnly"),
+            "{error}"
+        );
+        let given = read(unread, Path::new("vitest.config.ts"), |_| true);
+        assert_eq!(given, Ok(Settings::default()));
+    }
+    // nothing in these says that the setting is there
+    for source in [
+        "export default make()",
+        "import base from './base' // allowOnly\nexport default base",
+        "import base from './base'\nexport default mergeConfig(base, { test: { allowOnly: undefined } })",
+        "export default { plugins: [x({ allowOnly: 1 })] }",
+    ] {
+        assert_eq!(settings(source), Ok(Settings::default()), "{source}");
+    }
+    assert!(settings("export default { allowOnly: ").is_err());
+}

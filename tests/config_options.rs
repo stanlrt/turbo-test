@@ -1,0 +1,124 @@
+//! Options of `test` in the config that decide which tests run and how. Each has the same effect with
+//! the config that the runner parses and with the one that Vite resolves; the expected results are
+//! those of Vitest 5.1.2.
+#![cfg(unix)]
+
+mod common;
+use common::{json_report, repo_root, turbo_test, Project, Run};
+
+const MODES: [&str; 3] = ["TURBO_PLAIN", "TURBO_VITE_HOST", "TURBO_VITE_MODULES"];
+const VITE_MODES: [&str; 2] = ["TURBO_VITE_HOST", "TURBO_VITE_MODULES"];
+
+fn project(name: &str, config: &str, files: &[(&str, &str)]) -> Project {
+    let p = Project::new(&format!("options-{name}"));
+    let modules = p.dir.join("node_modules");
+    std::os::unix::fs::symlink(repo_root().join("node_modules"), modules).unwrap();
+    p.file("package.json", "{ \"type\": \"module\" }\n");
+    p.file("vitest.config.ts", config);
+    for (path, source) in files {
+        p.file(path, source);
+    }
+    p
+}
+
+fn run(p: &Project, mode: &str, flags: &[&str], env: &[(&str, &str)]) -> Run {
+    let mut args = vec!["--reporter", "json"];
+    args.extend_from_slice(flags);
+    turbo_test(&p.dir, &args, &[&[(mode, "1")], env].concat())
+}
+
+/// `file: test=status, …` of each file, and the exit code.
+fn outcome(p: &Project, mode: &str, flags: &[&str], env: &[(&str, &str)]) -> (i32, Vec<String>) {
+    let run = run(p, mode, flags, env);
+    let report = json_report(&run);
+    let files = report["testResults"].as_array().unwrap().iter();
+    let text = |value: &serde_json::Value| value.as_str().unwrap_or_default().to_string();
+    let mut lines: Vec<String> = files
+        .map(|file| {
+            let name = text(&file["name"]);
+            let tests = file["assertionResults"].as_array().unwrap().iter();
+            let tests = tests.map(|t| format!("{}={}", text(&t["fullName"]), text(&t["status"])));
+            let tests: Vec<_> = tests.collect();
+            let name = name.rsplit('/').next().unwrap_or_default();
+            format!("{name}: {}", tests.join(", "))
+        })
+        .collect();
+    lines.sort();
+    (run.code.unwrap_or(-1), lines)
+}
+
+/// Two projects: `one` has the options `own`, `two` has none.
+fn two_projects(own: &str) -> String {
+    format!(
+        "export default {{ test: {{ projects: [
+  {{ test: {{ name: 'one', include: ['one.test.ts'], {own} }} }},
+  {{ test: {{ name: 'two', include: ['two.test.ts'] }} }}] }} }}\n"
+    )
+}
+
+const ONLY: &str = "import { it } from 'vitest'
+it.only('a', () => {})
+";
+
+#[test]
+fn allow_only_of_the_config_forbids_only_unless_the_flag_allows_it() {
+    let config = "export default { test: { allowOnly: false } }\n";
+    let p = project("only", config, &[("a.test.ts", ONLY)]);
+    for mode in MODES {
+        let all = outcome(&p, mode, &[], &[]);
+        assert_eq!(all, (1, vec!["a.test.ts: a=failed".into()]), "{mode}");
+        let all = outcome(&p, mode, &["--allowOnly"], &[]);
+        assert_eq!(all, (0, vec!["a.test.ts: a=passed".into()]), "{mode}");
+    }
+    // the config wins over the default on CI
+    let p = project(
+        "only-ci",
+        "export default { test: { allowOnly: true } }\n",
+        &[("a.test.ts", ONLY)],
+    );
+    for mode in MODES {
+        let ci = [("CI", "true")];
+        assert_eq!(outcome(&p, mode, &[], &ci).0, 0, "{mode}");
+        assert_eq!(outcome(&p, mode, &["--no-allowOnly"], &ci).0, 1, "{mode}");
+    }
+}
+
+#[test]
+fn an_allow_only_without_a_value_forbids_only() {
+    for (name, value) in [("undefined", "undefined"), ("null", "null"), ("zero", "0")] {
+        let config = format!("export default {{ test: {{ allowOnly: {value} }} }}\n");
+        let p = project(&format!("only-{name}"), &config, &[("a.test.ts", ONLY)]);
+        for mode in MODES {
+            assert_eq!(outcome(&p, mode, &[], &[]).0, 1, "{mode} {value}");
+        }
+    }
+    let config = "export default { test: { allowOnly: process.env.STRICT ? false : true } }\n";
+    let p = project("only-condition", config, &[("a.test.ts", ONLY)]);
+    for mode in MODES {
+        assert_eq!(outcome(&p, mode, &[], &[]).0, 0, "{mode}");
+        assert_eq!(outcome(&p, mode, &[], &[("STRICT", "1")]).0, 1, "{mode}");
+    }
+}
+
+#[test]
+fn allow_only_is_an_option_of_each_project() {
+    let files = [("one.test.ts", ONLY), ("two.test.ts", ONLY)];
+    let p = project("only-projects", &two_projects("allowOnly: false"), &files);
+    let expected = ["one.test.ts: a=failed", "two.test.ts: a=passed"];
+    for mode in VITE_MODES {
+        assert_eq!(outcome(&p, mode, &[], &[]).1, expected, "{mode}");
+    }
+}
+
+#[test]
+fn an_allow_only_that_cannot_be_read_stops_the_run() {
+    let config = "const strict = () => !!process.env.STRICT\n\
+        export default { test: { allowOnly: strict() } }\n";
+    let p = project("only-unread", config, &[("a.test.ts", ONLY)]);
+    let stopped = run(&p, "TURBO_PLAIN", &[], &[]);
+    let message = "cannot read test.allowOnly from the config: vitest.config.ts:2:37 is code that this runner does not follow (it parses the config and does not run it). Pass --allowOnly or --no-allowOnly on the command line instead";
+    assert_eq!(stopped.code, Some(1), "{}", stopped.all());
+    assert!(stopped.all().contains(message), "{}", stopped.all());
+    assert_eq!(outcome(&p, "TURBO_PLAIN", &["--allowOnly"], &[]).0, 0);
+    assert_eq!(outcome(&p, "TURBO_VITE_MODULES", &[], &[]).0, 1);
+}

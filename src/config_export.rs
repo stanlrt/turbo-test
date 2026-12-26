@@ -16,6 +16,7 @@ use oxc_semantic::{NodeId, ScopeFlags, Semantic, SymbolId};
 use oxc_span::{GetSpan, Span};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
 /// How many parts are read for one setting (a value may name itself).
 const STEPS: usize = 500;
@@ -32,6 +33,30 @@ pub struct Gap {
     /// It comes from another module, so nothing in this file says what it sets.
     pub imported: bool,
     pub at: u32,
+}
+
+impl Gap {
+    pub fn unfollowed(node: Node) -> Self {
+        unfollowed(node_span(node))
+    }
+
+    /// Where the gap is in the config `text` of the file `path`, and why it is one.
+    pub fn why(&self, text: &str, path: &Path) -> String {
+        let why = match self.imported {
+            true => "comes from another module, which this runner does not read",
+            false => "is code that this runner does not follow (it parses the config and does not run it)",
+        };
+        format!("{} {why}", place(text, path, self.at))
+    }
+}
+
+/// `file:line:column` of an offset.
+pub fn place(text: &str, path: &Path, at: u32) -> String {
+    let before = &text[..at as usize];
+    let line = before.matches('\n').count() + 1;
+    let column = before.chars().rev().take_while(|c| *c != '\n').count() + 1;
+    let file = path.file_name().unwrap_or_default().to_string_lossy();
+    format!("{file}:{line}:{column}")
 }
 
 /// What is known of one property: its values in the order they are merged, and the gap that may
@@ -113,7 +138,7 @@ impl<'s, 'a> Config<'s, 'a> {
 
     /// The settings of the exported config, and those of each of its projects.
     pub fn tests(&self, program: &'a Program<'a>) -> (TestTags<'a>, Vec<TestTags<'a>>) {
-        let root = self.exported(program).and_then(|node| self.config(node));
+        let root = self.exported_config(program);
         let slot = self.setting(root, "projects");
         let lists = slot.values.into_iter().map(|list| self.projects_of(list));
         let known = lists.flatten().map(|project| self.test_tags(project));
@@ -141,8 +166,13 @@ impl<'s, 'a> Config<'s, 'a> {
         }
     }
 
+    /// The config that the file exports.
+    pub fn exported_config(&self, program: &'a Program<'a>) -> Result<Node<'a>, Gap> {
+        self.exported(program).and_then(|node| self.config(node))
+    }
+
     /// `test.<key>` of a config.
-    fn setting(&self, config: Result<Node<'a>, Gap>, key: &str) -> Slot<'a> {
+    pub fn setting(&self, config: Result<Node<'a>, Gap>, key: &str) -> Slot<'a> {
         self.steps.set(STEPS);
         match config {
             Ok(config) => self.nested(self.property(config, "test"), key),

@@ -24,6 +24,7 @@ function runtime(options = {}) {
     __loop: { waited: 10 },
     __TT_PASS_WITH_NO_TESTS: options.allowEmpty,
     __TT_FORBID_ONLY: true,
+    __ttConfig: {},
     __ttJestProject: options.jest,
     __ttFile: 'fixture.test.js',
     __ttFileLogs: [['log', 'owner', 'unused', 'text']],
@@ -46,6 +47,8 @@ function runtime(options = {}) {
   const context = vm.createContext(state);
   const style = extract('function __ttInstallComputedStyle() {', '\n}\n');
   execute('\n'.repeat(style.line - 1) + style.code, context);
+  const only = extract('const __onlyForbidden = () => {', '\n};\n');
+  execute('\n'.repeat(only.line - 1) + only.code, context);
   const run = extract('  async run() {', '\n  },\n};');
   execute('\n'.repeat(run.line - 2) + 'globalThis.__tt = {\n' + run.code, context);
   state.__tt.hasOnly = options.only;
