@@ -78,6 +78,7 @@ All notable changes to `@miaskiewicz/turbo-test`. Format based on
 
 ### Fixed
 
+- The messages of web streams about a wrong value shorten a long value to 128 characters, as Node does.
 - `new CountQueuingStrategy([])` and `new ByteLengthQueuingStrategy([])` are the type error of Node, whose message
   tells a bigint and a long string as Node does.
 - The error of an abort is of a class `AbortError`, as in Node: `error.constructor.name` was `Error`. Its `cause` is
