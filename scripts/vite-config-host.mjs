@@ -119,6 +119,13 @@ function snapshotPaths(files, worker) {
   return Object.fromEntries(files.map((file) => [file, resolve(vitest.snapshot.resolvePath(file, { config: worker }))]));
 }
 
+// `test.coverage` of the root config.
+function serialiseCoverage({ thresholds, ...coverage }) {
+  const { provider, reporter, reportsDirectory, include, exclude, allowExternal, ignoreClassMethods, changed } = coverage;
+  const checked = thresholds && { ...thresholds, autoUpdate: Boolean(thresholds.autoUpdate) };
+  return { enabled: coverageEnabled, provider, thresholds: checked, reporter, reportsDirectory, include, exclude, allowExternal, ignoreClassMethods, changed };
+}
+
 function serialiseProject(project, specs) {
   const test = project.config;
   const worker = project.serializedConfig ?? test;
@@ -208,8 +215,10 @@ const vitest = await vitestNode.createVitest("test", {
   watch: false,
   run: true,
   reporters: [],
-  coverage: { enabled: false },
 }, { plugins: serve ? [cacheKeyListener, globalsListener] : [globalsListener], server: { watch: null } });
+// The runner measures coverage, not Vitest.
+const coverageEnabled = Boolean(vitest.config?.coverage?.enabled);
+if (coverageEnabled) vitest.config.coverage.enabled = false;
 // Vite is Vitest's: the project itself may not depend on it.
 const versions = () => {
   const manifest = require.resolve("vitest/package.json");
@@ -237,7 +246,7 @@ try {
     for (const key of new Set([...Object.keys(envBefore), ...Object.keys(process.env)])) {
       if (envBefore[key] !== process.env[key]) processEnv[key] = process.env[key] ?? null;
     }
-    const config = { schema: "jos-vitest-config/2", vitest: vitestNode.version ?? null, vite: vitestNode.viteVersion, root: cwd, processEnv, globalSetup: hasGlobalSetup(vitest), projects };
+    const config = { schema: "jos-vitest-config/2", vitest: vitestNode.version ?? null, vite: vitestNode.viteVersion, root: cwd, processEnv, globalSetup: hasGlobalSetup(vitest), coverage: serialiseCoverage(vitest.config.coverage), projects };
     if (!serve && !hold) process.stdout.write(JSON.stringify(config, null, 1));
     else tell(config);
     if (serve) await serveTransforms(vitest);

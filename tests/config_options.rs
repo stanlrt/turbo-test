@@ -701,3 +701,135 @@ it('type', () => expectTypeOf(1).toBeString())
         }
     }
 }
+
+/// Those that measure coverage.
+const COVERAGE_MODES: [&str; 2] = ["TURBO_PLAIN", "TURBO_VITE_HOST"];
+
+/// `half` runs one of its two functions, and no test loads `unused`.
+const HALF: &str = "export function used() {
+  return 1
+}
+export function other() {
+  return 2
+}
+";
+const USES_HALF: &str = "import { expect, it } from 'vitest'
+import { used } from './src/half'
+it('a', () => expect(used()).toBe(1))
+";
+
+fn coverage_project(name: &str, coverage: &str) -> Project {
+    let files = [
+        ("a.test.ts", USES_HALF),
+        ("src/half.ts", HALF),
+        ("src/unused.ts", HALF),
+    ];
+    let config = format!("export default {{ test: {{ coverage: {{ {coverage} }} }} }}\n");
+    project(&format!("coverage-{name}"), &config, &files)
+}
+
+#[test]
+fn coverage_that_the_config_turns_on_checks_its_thresholds() {
+    for (name, options, code, expected) in [
+        ("met", "thresholds: { functions: 50 }", 0, "thresholds met"),
+        (
+            "unmet",
+            "thresholds: { functions: 60 }",
+            1,
+            "functions 50.00% < 60%",
+        ),
+        (
+            "all",
+            "include: ['src/**'], thresholds: { 100: true }",
+            1,
+            "functions 25.00% < 100%",
+        ),
+        (
+            "file",
+            "include: ['src/**'], thresholds: { functions: 20, perFile: true }",
+            1,
+            "src/unused.ts: functions 0.00% < 20%",
+        ),
+    ] {
+        let p = coverage_project(name, &format!("enabled: true, {options}"));
+        for mode in COVERAGE_MODES {
+            let run = run(&p, mode, &[], &[]);
+            assert_eq!(run.code, Some(code), "{mode} {name} {}", run.all());
+            assert!(run.all().contains(expected), "{mode} {name} {}", run.all());
+            assert!(p.dir.join("coverage/index.html").exists(), "{mode} {name}");
+            let without = outcome(&p, mode, &["--no-coverage"], &[]);
+            assert_eq!(without.0, 0, "{mode} {name}");
+        }
+    }
+}
+
+#[test]
+fn coverage_that_the_config_does_not_turn_on_changes_nothing() {
+    let options = "provider: 'custom', thresholds: { 'src/**': { lines: 100 } }";
+    for (name, enabled) in [("absent", ""), ("off", "enabled: false,")] {
+        let p = coverage_project(name, &format!("{enabled} {options}"));
+        for mode in MODES {
+            let run = run(&p, mode, &[], &[]);
+            assert_eq!(run.code, Some(0), "{mode} {name} {}", run.all());
+            assert!(
+                !run.all().contains("% lines"),
+                "{mode} {name} {}",
+                run.all()
+            );
+            assert!(!p.dir.join("coverage").exists(), "{mode} {name}");
+        }
+    }
+}
+
+#[test]
+fn coverage_that_cannot_be_checked_stops_the_run() {
+    for (name, options, message) in [
+        (
+            "glob",
+            "thresholds: { 'src/**': { lines: 90 } }",
+            "cannot check test.coverage.thresholds['src/**']",
+        ),
+        (
+            "custom",
+            "provider: 'custom', customProviderModule: './own'",
+            "no test.coverage.provider 'custom'",
+        ),
+    ] {
+        let p = coverage_project(name, &format!("enabled: true, {options}"));
+        for mode in COVERAGE_MODES {
+            let run = run(&p, mode, &[], &[]);
+            assert_eq!(run.code, Some(1), "{mode} {name}");
+            assert!(run.all().contains(message), "{mode} {name} {}", run.all());
+        }
+    }
+}
+
+#[test]
+fn what_the_coverage_report_lacks_is_said_at_the_end() {
+    let p = coverage_project("notes", "enabled: true, reporter: ['text', 'cobertura']");
+    for mode in COVERAGE_MODES {
+        let run = run(&p, mode, &[], &[]);
+        assert_eq!(run.code, Some(0), "{mode} {}", run.all());
+        assert!(
+            run.all().contains("does not write cobertura"),
+            "{mode} {}",
+            run.all()
+        );
+    }
+}
+
+#[test]
+fn thresholds_stop_a_run_that_does_not_measure_coverage() {
+    let mode = "TURBO_VITE_MODULES";
+    let p = coverage_project("modules", "enabled: true, thresholds: { lines: 10 }");
+    let stopped = run(&p, mode, &[], &[]);
+    assert_eq!(stopped.code, Some(1), "{}", stopped.all());
+    let message =
+        "does not measure coverage with TURBO_VITE_MODULES=1, and test.coverage.thresholds";
+    assert!(stopped.all().contains(message), "{}", stopped.all());
+    assert_eq!(outcome(&p, mode, &["--no-coverage"], &[]).0, 0);
+    let p = coverage_project("modules-report", "enabled: true");
+    let run = run(&p, mode, &[], &[]);
+    assert_eq!(run.code, Some(0), "{}", run.all());
+    assert!(run.all().contains("test.coverage.enabled has no effect"));
+}

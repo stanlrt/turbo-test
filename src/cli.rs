@@ -309,6 +309,7 @@ pub fn parse_args<I: IntoIterator<Item = String>>(argv: I, default_jobs: usize) 
             // `--update`). Plumbed to the runtime via env → globalThis.__TT_UPDATE_SNAPSHOTS.
             "-u" | "--update" => o.env.push(("TURBO_UPDATE_SNAPSHOTS", "1".to_string())),
             "--coverage" => o.coverage.push(CoverageOp::Enable),
+            "--no-coverage" => o.coverage.clear(),
             // `--coverage-dir <path>` sets the lcov output dir (and implies --coverage).
             "--coverage-dir" => push_coverage(&mut o.coverage, CoverageOp::OutDir, value()),
             // `--coverage-thresholds lines=90,functions=80,branches=80` — gate (implies --coverage).
@@ -2524,9 +2525,10 @@ fn run_prepared(opts: Options) -> i32 {
     };
     let seed = crate::test_settings::shuffle_seed();
     let live = human.map(|kind| start_live(kind, colors, seed.as_deref()));
-    if let Some(seed) = seed.filter(|_| live.is_none()) {
-        write_stderr(&format!("Running tests with seed \"{seed}\"\n"));
-    }
+    let quiet_seed = seed.filter(|_| live.is_none());
+    write_stderr(&quiet_seed.map_or_else(String::new, |it| {
+        format!("Running tests with seed \"{it}\"\n")
+    }));
     let mut all_files = Vec::new();
     let mut res = Vec::new();
     let mut teardown_failed = false;
@@ -2583,9 +2585,9 @@ fn run_prepared(opts: Options) -> i32 {
     let node_profile = crate::vite_host::profile_summary();
     crate::perf_profile::report(node_profile.as_deref());
     crate::vite_host::shutdown();
-    if let Ok(notes) = std::env::var(END_NOTES_ENV) {
-        write_stderr(&format!("\n{notes}\n"));
-    }
+    write_stderr(
+        &std::env::var(END_NOTES_ENV).map_or_else(|_| String::new(), |it| format!("\n{it}\n")),
+    );
     code
 }
 

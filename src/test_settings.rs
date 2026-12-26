@@ -86,6 +86,19 @@ pub struct Discovery {
 /// Vitest's default `typecheck.include`.
 const TYPE_TESTS: &str = "**/*.{test,spec}-d.{ts,tsx,js,jsx,mts,cts,mjs,cjs,mtsx,ctsx,mjsx,cjsx}";
 
+/// The options of `test.coverage` that `coverage_config` applies, and where they are.
+const COVERAGE_KEYS: [(&str, &str); 9] = [
+    ("provider", "coverage.provider"),
+    ("thresholds", "coverage.thresholds"),
+    ("reporter", "coverage.reporter"),
+    ("reportsDirectory", "coverage.reportsDirectory"),
+    ("include", "coverage.include"),
+    ("exclude", "coverage.exclude"),
+    ("allowExternal", "coverage.allowExternal"),
+    ("ignoreClassMethods", "coverage.ignoreClassMethods"),
+    ("changed", "coverage.changed"),
+];
+
 /// Read the [`Discovery`] of the config `text` (the file at `path`).
 pub fn discovery(text: &str, path: &Path) -> Result<Discovery, String> {
     let named = |key: &&str| -> bool { text.contains(*key) };
@@ -97,6 +110,18 @@ pub fn discovery(text: &str, path: &Path) -> Result<Discovery, String> {
         true => Err(error),
         false => Ok(Discovery::default()),
     })
+}
+
+/// `test.coverage` of the config `text` (the file at `path`), when that turns coverage on.
+pub fn coverage(
+    text: &str,
+    path: &Path,
+    given: impl Fn(&str) -> bool,
+) -> Result<Option<serde_json::Value>, String> {
+    if !text.contains("coverage") || !text.contains("enabled") {
+        return Ok(None);
+    }
+    with_reader(text, path, |reader| reader.coverage(given)).unwrap_or(Ok(None))
 }
 
 /// Whether `test.globals` is `false`; a value that cannot be read is not.
@@ -143,9 +168,7 @@ impl<'a> Reader<'_, 'a> {
         if !given("testNamePattern") {
             settings.name_pattern = self.name_pattern()?;
         }
-        if !given("retry") {
-            settings.retry = self.retry()?;
-        }
+        settings.retry = self.retry(given("retry"))?;
         self.add_runtime(&mut settings.runtime)?;
         Ok(settings)
     }
@@ -157,6 +180,31 @@ impl<'a> Reader<'_, 'a> {
             in_source: in_source.unwrap_or_default(),
             type_tests: self.type_tests(),
         })
+    }
+
+    fn coverage(&self, given: impl Fn(&str) -> bool) -> Result<Option<serde_json::Value>, String> {
+        let way_out = "Pass --coverage or --no-coverage on the command line instead";
+        let enabled = match given("--coverage") {
+            true => self
+                .value("coverage.enabled")
+                .ok()
+                .flatten()
+                .and_then(|it| truth(it, self.text)),
+            false => self.read("coverage.enabled", way_out, |value| truth(value, self.text))?,
+        };
+        if enabled != Some(true) {
+            return Ok(None);
+        }
+        let mut coverage = serde_json::Map::new();
+        for (option, key) in COVERAGE_KEYS {
+            let unread = |error: String| match given(&format!("--coverage-{option}")) {
+                true => Ok(None),
+                false => Err(error),
+            };
+            let value = self.read(key, VITE_READS, literal_json).or_else(unread)?;
+            coverage.extend(value.map(|value| (option.to_string(), value)));
+        }
+        Ok(Some(coverage.into()))
     }
 
     fn type_tests(&self) -> Vec<String> {
@@ -288,8 +336,9 @@ impl<'a> Reader<'_, 'a> {
     }
 
     /// A count that is not a literal is left out: without it a test fails that could pass.
-    fn retry(&self) -> Result<Option<u64>, String> {
-        let Ok(Some(value)) = self.value("retry") else {
+    fn retry(&self, given: bool) -> Result<Option<u64>, String> {
+        let value = self.value("retry").ok().flatten();
+        let Some(value) = value.filter(|_| !given) else {
             return Ok(None);
         };
         let Some(retry) = literal_json(value) else {

@@ -1470,56 +1470,90 @@ fn discover_checked_mode(
     let dir = dir.map(|dir| crate::runner::normalize_path(&base.join(dir)));
     let base = dir.as_deref().unwrap_or(base);
     let start = if cwd.starts_with(base) { cwd } else { base };
-    let benchmark_globs = find_config(cwd, forced_config)
-        .and_then(|config| scan_braced(&config.text, "benchmark"))
-        .and_then(|block| scan_string_array(&block, "include"))
-        .unwrap_or_else(|| {
-            vec!["**/*.{bench,benchmark}.{js,ts,jsx,tsx,mjs,cjs,mts,cts}".to_string()]
-        });
-    let include = if benchmark {
-        Some(benchmark_globs.as_slice())
-    } else {
-        pats.as_ref().and_then(|p| p.include.as_deref())
+    let globs = pats.as_ref();
+    let selection = Selection {
+        base,
+        include: match benchmark {
+            true => Some(benchmark_globs(cwd, forced_config)),
+            false => globs.and_then(|p| p.include.clone()),
+        },
+        exclude: globs
+            .and_then(|p| p.exclude.clone())
+            .unwrap_or_else(default_exclude_globs),
+        jest: jest.as_ref(),
+        more: &more,
     };
-    let exclude = pats
-        .as_ref()
-        .and_then(|p| p.exclude.clone())
-        .unwrap_or_else(default_exclude_globs);
-    let rel = |f: &Path| {
-        f.strip_prefix(base)
-            .unwrap_or(f)
-            .to_string_lossy()
-            .replace('\\', "/")
-    };
-    let prune = |d: &Path| excludes_dir(&exclude, &rel(d));
     let roots = jest.as_ref().map(|j| j.roots.as_slice());
     let mut all = Vec::new();
-    let candidate = |name: &str| discovery_candidate(name, include, jest.as_ref());
-    let any = !more.in_source.is_empty() || !more.type_tests.is_empty();
     for root in walk_roots(start, roots) {
-        walk(root, &mut all, &|name| any || candidate(name), &prune);
+        let prune = |d: &Path| excludes_dir(&selection.exclude, &selection.rel(d));
+        walk(root, &mut all, &|name| selection.may_have(name), &prune);
     }
-    let listed = |rel: &str, globs: &[String]| {
-        let matches = |globs: &[String]| globs.iter().any(|glob| glob_matches(glob, rel));
-        matches(globs) && !matches(&exclude)
-    };
-    let mut found = Found::default();
-    for file in all {
+    selection.select(all)
+}
+
+fn benchmark_globs(cwd: &Path, forced: Option<&Path>) -> Vec<String> {
+    let config = find_config(cwd, forced);
+    let block = config.and_then(|config| scan_braced(&config.text, "benchmark"));
+    let include = block.and_then(|block| scan_string_array(&block, "include"));
+    include.unwrap_or_else(|| {
+        vec!["**/*.{bench,benchmark}.{js,ts,jsx,tsx,mjs,cjs,mts,cts}".to_string()]
+    })
+}
+
+/// Which files of a folder are tests.
+struct Selection<'s> {
+    /// The globs match a path relative to this folder.
+    base: &'s Path,
+    include: Option<Vec<String>>,
+    exclude: Vec<String>,
+    jest: Option<&'s JestDiscovery>,
+    more: &'s crate::test_settings::Discovery,
+}
+
+impl Selection<'_> {
+    fn rel(&self, file: &Path) -> String {
+        let rel = file.strip_prefix(self.base).unwrap_or(file);
+        rel.to_string_lossy().replace('\\', "/")
+    }
+
+    /// Whether a file of this name can be selected.
+    fn may_have(&self, name: &str) -> bool {
+        let any = !self.more.in_source.is_empty() || !self.more.type_tests.is_empty();
+        any || discovery_candidate(name, self.include.as_deref(), self.jest)
+    }
+
+    fn accepts(&self, file: &Path, rel: &str) -> Result<bool, String> {
         let name = file.file_name().unwrap_or_default().to_string_lossy();
-        let rel = rel(&file);
-        if listed(&rel, &more.type_tests) {
-            found.type_tests.push(file.clone());
+        let include = self.include.as_deref();
+        if !discovery_candidate(&name, include, self.jest) {
+            return Ok(false);
         }
-        let accepted =
-            candidate(&name) && discovery_accepts(&file, &rel, include, &exclude, jest.as_ref())?;
-        if accepted || listed(&rel, &more.in_source) && has_source_tests(&file) {
-            found.files.push(file);
-        }
+        discovery_accepts(file, rel, include, &self.exclude, self.jest)
     }
-    found.files.sort();
-    found.files.dedup();
-    found.type_tests.sort();
-    Ok(found)
+
+    fn listed(&self, rel: &str, globs: &[String]) -> bool {
+        let matches = |globs: &[String]| globs.iter().any(|glob| glob_matches(glob, rel));
+        matches(globs) && !matches(&self.exclude)
+    }
+
+    fn select(&self, all: Vec<PathBuf>) -> Result<Found, String> {
+        let mut found = Found::default();
+        for file in all {
+            let rel = self.rel(&file);
+            if self.listed(&rel, &self.more.type_tests) {
+                found.type_tests.push(file.clone());
+            }
+            let in_source = || self.listed(&rel, &self.more.in_source) && has_source_tests(&file);
+            if self.accepts(&file, &rel)? || in_source() {
+                found.files.push(file);
+            }
+        }
+        found.files.sort();
+        found.files.dedup();
+        found.type_tests.sort();
+        Ok(found)
+    }
 }
 
 fn discovery_candidate(
@@ -1961,6 +1995,7 @@ const BOOLEAN_FLAGS: &[&str] = &[
     "--no-watch",
     "--run",
     "--coverage",
+    "--no-coverage",
     "--coverage-per-file",
     "--coverage-all",
     "--silent",
@@ -2775,55 +2810,29 @@ fn plan_files(
             outcome: Err(1),
         };
     }
-    let resolved = crate::resolved_config::active();
-    let discovered = if let Some(resolved) = resolved {
-        push_opts_env(&opts, proc_cwd, &mut env);
-        let files = resolved.files();
-        if let Err(error) = resolved_config_env(resolved, &mut env, &mut forward)
-            .and_then(|()| {
-                crate::tags_config::read_resolved(resolved.projects.iter().map(|p| &p.raw))
-            })
-            .and_then(|tags| push_tags(tags, &forward, &mut env))
-            .and_then(|()| check_resolved_environments(resolved, &files))
-            .and_then(|()| check_resolved_retry(resolved, &forward))
-        {
-            messages.push(format!("turbo-test: {error}"));
+    let found = find_tests(
+        &opts,
+        proc_cwd,
+        (&cwd, forced.as_deref()),
+        benchmark,
+        &mut forward,
+        &mut env,
+    );
+    let discovered = match found {
+        Ok(found) => found,
+        Err(error) => {
+            messages.push(error);
             return Plan {
                 env,
                 messages,
                 outcome: Err(1),
             };
         }
-        let type_tests = resolved.type_tests();
-        Ok(Found { files, type_tests })
-    } else {
-        if let Err(error) = push_config_literals(&cwd, forced.as_deref(), &mut forward, &mut env) {
-            return Plan {
-                env,
-                messages: vec![error],
-                outcome: Err(1),
-            };
-        }
-        config_env(&opts, proc_cwd, &cwd, forced.as_deref(), &mut env);
-        config_forward(&cwd, forced.as_deref(), &mut forward);
-        let dir_given = opts.root != opts.name_root;
-        discover_checked_mode(&cwd, forced.as_deref(), benchmark, dir_given)
     };
 
     // Resolve the test file set: the discovered files, named relative to the process cwd as
     // vitest's (root-relative) names. Positional arguments are filters, as vitest's: the
     // discovered files whose root-relative path contains one (directories and file paths alike).
-    let discovered = match discovered {
-        Ok(found) => found,
-        Err(error) => {
-            messages.push(format!("turbo-test: {error}"));
-            return Plan {
-                env,
-                messages,
-                outcome: Err(1),
-            };
-        }
-    };
     let chosen = |list: Vec<PathBuf>| -> Vec<PathBuf> {
         list.into_iter()
             .filter(|t| {
@@ -2834,7 +2843,7 @@ fn plan_files(
     };
     let mut test_files = chosen(discovered.files);
     if let Some(note) = unchecked_types(&chosen(discovered.type_tests)) {
-        env.push((crate::cli::END_NOTES_ENV, note));
+        push_note(&mut env, note);
     }
     if test_files.is_empty() {
         // vitest: exit 1 (0 with --passWithNoTests), the filters, include and exclude
@@ -2889,6 +2898,43 @@ fn plan_files(
         messages,
         outcome: Ok(out),
     }
+}
+
+/// Apply the settings of the config and find the test files that it selects.
+fn find_tests(
+    opts: &Opts,
+    proc_cwd: &Path,
+    (cwd, forced): (&Path, Option<&Path>),
+    benchmark: bool,
+    forward: &mut Vec<String>,
+    env: &mut Vec<(&'static str, String)>,
+) -> Result<Found, String> {
+    let error = |error: String| format!("turbo-test: {error}");
+    if let Some(resolved) = crate::resolved_config::active() {
+        push_opts_env(opts, proc_cwd, env);
+        return apply_resolved(resolved, forward, env).map_err(error);
+    }
+    let covered = push_config_literals(cwd, forced, forward, env)?;
+    config_env(opts, proc_cwd, cwd, forced, env);
+    config_forward(cwd, forced, forward, covered);
+    let dir_given = opts.root != opts.name_root;
+    discover_checked_mode(cwd, forced, benchmark, dir_given).map_err(error)
+}
+
+fn apply_resolved(
+    resolved: &crate::resolved_config::Resolved,
+    forward: &mut Vec<String>,
+    env: &mut Vec<(&'static str, String)>,
+) -> Result<Found, String> {
+    push_resolved_coverage(resolved, forward, env)?;
+    resolved_config_env(resolved, env, forward)?;
+    let tags = crate::tags_config::read_resolved(resolved.projects.iter().map(|p| &p.raw))?;
+    push_tags(tags, forward, env)?;
+    let files = resolved.files();
+    check_resolved_environments(resolved, &files)?;
+    check_resolved_retry(resolved, forward)?;
+    let type_tests = resolved.type_tests();
+    Ok(Found { files, type_tests })
 }
 
 /// What a run says at its end about the files whose types are not checked.
@@ -3767,11 +3813,85 @@ fn push_config_literals(
     forced: Option<&Path>,
     forward: &mut Vec<String>,
     env: &mut Vec<(&'static str, String)>,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     push_ts_jest_mapper(cwd, forced, env)?;
     push_tags_env(cwd, forced, forward, env)
         .and_then(|()| push_test_settings(cwd, forced, forward, env))
+        .and_then(|()| push_parsed_coverage(cwd, forced, forward, env))
         .map_err(|error| format!("turbo-test: {error}"))
+}
+
+/// Whether the parsed config turns coverage on; its flags are in `forward` then.
+fn push_parsed_coverage(
+    cwd: &Path,
+    forced: Option<&Path>,
+    forward: &mut Vec<String>,
+    env: &mut Vec<(&'static str, String)>,
+) -> Result<bool, String> {
+    let Some(config) = find_config(cwd, forced).filter(|_| !no_coverage(forward, env)) else {
+        return Ok(false);
+    };
+    let Some(path) = config.source.as_deref() else {
+        return Ok(false);
+    };
+    let given = |flag: &str| has_flag(forward, flag);
+    let coverage = crate::test_settings::coverage(&config.text, path, given)?;
+    let Some(coverage) = coverage else {
+        return Ok(false);
+    };
+    push_coverage(&coverage, &config.dir, forward, env).map(|()| true)
+}
+
+/// The same for the config that Vite resolved.
+fn push_resolved_coverage(
+    resolved: &crate::resolved_config::Resolved,
+    forward: &mut Vec<String>,
+    env: &mut Vec<(&'static str, String)>,
+) -> Result<(), String> {
+    let coverage = &resolved.coverage;
+    if coverage["enabled"] != true || no_coverage(forward, env) {
+        return Ok(());
+    }
+    if crate::vite_modules::enabled() {
+        return crate::coverage_config::unmeasured(coverage).map(|note| push_note(env, note));
+    }
+    push_coverage(coverage, &resolved.root, forward, env)
+}
+
+/// Whether the last word of the command line on coverage is `--no-coverage`, or it is a run of
+/// benchmarks.
+fn no_coverage(forward: &[String], env: &[(&'static str, String)]) -> bool {
+    let mut flags = forward.iter().rev();
+    let last = flags.find(|flag| flag.starts_with("--coverage") || *flag == "--no-coverage");
+    last.is_some_and(|flag| flag == "--no-coverage")
+        || env.iter().any(|(key, _)| *key == "TURBO_BENCH")
+}
+
+fn push_coverage(
+    coverage: &serde_json::Value,
+    root: &Path,
+    forward: &mut Vec<String>,
+    env: &mut Vec<(&'static str, String)>,
+) -> Result<(), String> {
+    let given = |flag: &str| has_flag(forward, flag);
+    let coverage = crate::coverage_config::flags(coverage, root, given)?;
+    forward.extend(coverage.flags);
+    coverage
+        .notes
+        .into_iter()
+        .for_each(|note| push_note(env, note));
+    Ok(())
+}
+
+/// A line that the run prints at its end.
+fn push_note(env: &mut Vec<(&'static str, String)>, note: String) {
+    let notes = env
+        .iter_mut()
+        .find(|(key, _)| *key == crate::cli::END_NOTES_ENV);
+    match notes {
+        Some((_, notes)) => notes.push_str(&format!("\n{note}")),
+        None => env.push((crate::cli::END_NOTES_ENV, note)),
+    }
 }
 
 /// The settings of a Vitest config that must not be lost, as the flags or variables that set them.
@@ -3960,9 +4080,10 @@ fn push_environment(
 
 /// The runner flags `plan` fills from the vitest config unless passed explicitly: coverage
 /// thresholds/include/exclude and the per-test timeout.
-fn config_forward(cwd: &Path, forced: Option<&Path>, forward: &mut Vec<String>) {
-    // Coverage: fill thresholds/include/exclude from vitest config unless passed explicitly.
-    let coverage_on = forward.iter().any(|f| f.starts_with("--coverage"));
+fn config_forward(cwd: &Path, forced: Option<&Path>, forward: &mut Vec<String>, covered: bool) {
+    // Coverage: fill thresholds/include/exclude from vitest config unless passed explicitly, or
+    // `covered` (the config itself has turned coverage on).
+    let coverage_on = !covered && forward.iter().any(|f| f.starts_with("--coverage"));
     if coverage_on {
         if let Some(cov) = vitest_coverage(cwd, forced) {
             coverage_forward(&cov, forward);

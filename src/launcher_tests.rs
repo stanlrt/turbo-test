@@ -2281,8 +2281,11 @@ fn a_switch_value_and_a_no_prefix_take_effect() {
         (&["--silent=yes"], &["--silent"]),
         (&["--silent=no"], &[]),
         (&["--no-silent"], &[]),
-        (&["--coverage", "--no-coverage"], &[]),
-        (&["--coverage.enabled=false"], &[]),
+        (
+            &["--coverage", "--no-coverage"],
+            &["--coverage", "--no-coverage"],
+        ),
+        (&["--coverage.enabled=false"], &["--no-coverage"]),
         (&["--coverage.enabled"], &["--coverage"]),
         (&["--run="], &["--run"]),
         (&["--coverage="], &["--coverage"]),

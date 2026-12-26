@@ -231,3 +231,36 @@ fn the_folder_and_the_other_test_files_of_a_config() {
     assert!(read("dir: folder()").is_err());
     assert!(read("includeSource: sources()").is_err());
 }
+
+#[test]
+fn coverage_counts_only_when_the_config_turns_it_on() {
+    let read = |source: &str| coverage(source, Path::new("vitest.config.ts"), |_| false);
+    let of = |options: &str| {
+        read(&format!(
+            "export default {{ test: {{ coverage: {{ {options} }} }} }}"
+        ))
+    };
+    let on = of("enabled: true, thresholds: { lines: 80 }, reporter: 'text'");
+    let expected = serde_json::json!({ "thresholds": { "lines": 80.0 }, "reporter": "text" });
+    assert_eq!(on, Ok(Some(expected)));
+    for off in [
+        "",
+        "thresholds: limits()",
+        "enabled: false, thresholds: limits()",
+    ] {
+        assert_eq!(of(off), Ok(None), "{off}");
+    }
+    assert!(of("enabled: true, thresholds: limits()").is_err());
+    assert!(of("enabled: isOn()").is_err());
+    // in code that is not followed, only `enabled` of `coverage` counts
+    let hidden = |test: &str| {
+        read(&format!(
+            "export default () => {{ if (a) return {{ test: {{ {test} }} }}; return {{}} }}"
+        ))
+    };
+    assert_eq!(
+        hidden("coverage: { include: ['src'] }, browser: { enabled: true }"),
+        Ok(None)
+    );
+    assert!(hidden("coverage: { enabled: true }").is_err());
+}

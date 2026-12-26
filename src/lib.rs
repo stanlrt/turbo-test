@@ -20,6 +20,7 @@ mod config_export;
 pub(crate) mod convex_bridge;
 pub mod coverage;
 pub mod coverage_branch;
+mod coverage_config;
 pub mod crypto_compat;
 mod data_module;
 pub mod dns_compat;

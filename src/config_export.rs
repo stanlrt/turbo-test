@@ -583,22 +583,37 @@ impl<'s, 'a> Config<'s, 'a> {
         key.split('.').all(|key| self.names_part(key))
     }
 
-    /// Whether the file has a property of each name in the path `key`, or assigns one. (`names`
-    /// is for words that the file has for nothing else.)
+    /// Whether the file has a property at the end of the path `key` (`coverage.enabled`), in
+    /// whatever object, or assigns one. (`names` is for words that the file has for nothing else.)
     pub fn sets(&self, key: &str) -> bool {
-        key.split('.').all(|key| self.sets_part(key))
-    }
-
-    fn sets_part(&self, key: &str) -> bool {
-        let is_process = |object: &Expression| matches!(object, Expression::Identifier(id) if id.name == "process");
-        self.semantic.nodes().iter().any(|node| match node.kind() {
+        let (parent, key) = key
+            .rsplit_once('.')
+            .map_or((None, key), |(parent, key)| (Some(parent), key));
+        let nodes = self.semantic.nodes().iter();
+        let mut sets = nodes.filter(|node| match node.kind() {
             AstKind::ObjectProperty(it) => it.key.static_name().as_deref() == Some(key),
-            AstKind::PropertyDefinition(it) => it.key.static_name().as_deref() == Some(key),
             AstKind::StaticMemberExpression(it) => {
-                it.property.name == key && !is_process(&it.object)
+                it.property.name == key && last_name(&it.object) != Some("process")
             }
             _ => false,
-        })
+        });
+        sets.any(|node| parent.is_none_or(|parent| self.is_inside(node.id(), node.kind(), parent)))
+    }
+
+    /// Whether the property `node` is one of what has the name `parent`.
+    fn is_inside(&self, node: NodeId, kind: AstKind<'a>, parent: &str) -> bool {
+        if let AstKind::StaticMemberExpression(member) = kind {
+            return last_name(&member.object) == Some(parent);
+        }
+        let mut above = self.semantic.nodes().ancestor_kinds(node);
+        above.find_map(|above| match above {
+            AstKind::ObjectProperty(it) => Some(it.key.static_name().as_deref() == Some(parent)),
+            AstKind::VariableDeclarator(it) => {
+                let name = it.id.get_binding_identifier();
+                Some(name.is_some_and(|name| name.name == parent))
+            }
+            _ => None,
+        }) == Some(true)
     }
 
     fn names_part(&self, key: &'static str) -> bool {
@@ -616,6 +631,15 @@ impl<'s, 'a> Config<'s, 'a> {
             AstKind::TemplateElement(text) => text.value.raw.contains(key),
             _ => false,
         })
+    }
+}
+
+/// `b` of `b` and of `a.b`.
+fn last_name<'e>(expression: &'e Expression) -> Option<&'e str> {
+    match expression {
+        Expression::Identifier(id) => Some(&id.name),
+        Expression::StaticMemberExpression(member) => Some(&member.property.name),
+        _ => None,
     }
 }
 
