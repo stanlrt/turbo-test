@@ -31,7 +31,7 @@ const __sqlite = (() => {
   // Throws what a function that SQLite called has thrown, as the same object.
   const nativeCall = (request, ...values) => nativeText(__nativeJson(request), ...values);
   function nativeText(request, ...values) {
-    const reply = JSON.parse(globalThis.__ttSqlite(request, ...values));
+    const reply = __jsonIntrinsicParse(globalThis.__ttSqlite(request, ...values));
     if (reply.error) throw makeError(reply.error);
     return reply.ok;
   }
@@ -42,14 +42,25 @@ const __sqlite = (() => {
   const argumentType = (message) => fail('TypeError', 'ERR_INVALID_ARG_TYPE', message);
 
   // ---- JavaScript values to the engine's cells, and back ----
+  const EMPTY_BLOB = { blob: '' };
   function blobCell(buffer, offset, length) {
-    return { blob: globalThis.Buffer.from(buffer, offset, length).toString('base64') };
+    return { blob: __bufferBase64String(new Uint8Array(buffer, offset, length)) };
   }
   const isBuffer = (value) => value instanceof ArrayBuffer || value instanceof SharedArrayBuffer;
+  // Node 24 binds an empty one as NULL.
+  function bufferCell(value) {
+    if (value.byteLength > 0) return blobCell(value, 0, value.byteLength);
+    return nodeAtLeast(26) ? EMPTY_BLOB : null;
+  }
+  // Nothing can be read of a detached buffer, not even an offset. Node 22 binds it as NULL.
+  function viewCell(view) {
+    if (view.buffer.detached) return nodeAtLeast(24) ? EMPTY_BLOB : null;
+    return blobCell(view.buffer, view.byteOffset, view.byteLength);
+  }
   function encodeObject(value) {
     if (value === null) return null;
-    if (ArrayBuffer.isView(value)) return blobCell(value.buffer, value.byteOffset, value.byteLength);
-    if (nodeAtLeast(24) && isBuffer(value)) return blobCell(value, 0, value.byteLength);
+    if (ArrayBuffer.isView(value)) return viewCell(value);
+    if (nodeAtLeast(24) && isBuffer(value)) return bufferCell(value);
     return UNBINDABLE;
   }
   const ENCODERS = {
@@ -65,7 +76,7 @@ const __sqlite = (() => {
   const REVIVERS = {
     int: BigInt,
     real: Number,
-    blob: (base64) => Uint8Array.from(globalThis.Buffer.from(base64, 'base64')),
+    blob: (base64) => __bufferBase64Bytes(base64, base64.length),
   };
   function revive(cell) {
     if (cell === null || typeof cell !== 'object') return cell;
@@ -94,7 +105,7 @@ const __sqlite = (() => {
   // ---- DatabaseSync options and arguments ----
   function timeoutOption(options) {
     if (options.timeout === undefined) return 0;
-    if (!Number.isInteger(options.timeout)) argumentType('The "options.timeout" argument must be an integer.');
+    if (!isInt32(options.timeout)) argumentType('The "options.timeout" argument must be an integer.');
     return options.timeout;
   }
   // Like Node, an `options` that is passed at all must be an object, `undefined` included.
@@ -172,7 +183,7 @@ const __sqlite = (() => {
   }
   const withoutNull = (text) => (typeof text === 'string' && !text.includes('\0') ? text : undefined);
   function pathText(path) {
-    if (isBytes(path)) return withoutNull(globalThis.Buffer.from(path.buffer, path.byteOffset, path.byteLength).toString());
+    if (isBytes(path)) return withoutNull(__utf8Decode(path));
     if (!isObject(path)) return withoutNull(path);
     const href = withoutNull(path.href);
     return href === undefined ? undefined : fileUrl(href);
@@ -198,13 +209,27 @@ const __sqlite = (() => {
     if (state.authorizing > 0) refuseAuthorizer();
     return state;
   }
-  // Node's have the length 0, whatever they take.
-  function showMethod(prototype, key) {
-    Object.defineProperty(prototype[key], 'length', { value: 0 });
-    if (key !== 'constructor') Object.defineProperty(prototype, key, { enumerable: true });
+  // A method as Node's are: enumerable, of the length 0 whatever it takes, and for its own objects.
+  function showMethod(prototype, key, owns) {
+    const method = prototype[key];
+    const { [key]: value } = {
+      [key](...args) {
+        if (!isObject(this) || !owns(this)) throw new TypeError('Illegal invocation');
+        return Reflect.apply(method, this, args);
+      },
+    };
+    Object.defineProperty(value, 'length', { value: 0 });
+    Object.defineProperty(prototype, key, { value, enumerable: true });
   }
-  function showMethods(...classes) {
-    for (const { prototype } of classes) Reflect.ownKeys(prototype).forEach((key) => showMethod(prototype, key));
+  const refuseCall = () => fail('Error', 'ERR_ILLEGAL_CONSTRUCTOR', 'Illegal constructor');
+  // The class with such methods; `refuse` answers a call without `new`.
+  function shown(Class, refuse = refuseCall) {
+    const { prototype, owns } = Class;
+    delete Class.owns;
+    Object.defineProperty(Class, 'length', { value: 0 });
+    for (const key of Reflect.ownKeys(prototype)) if (key !== 'constructor') showMethod(prototype, key, owns);
+    prototype.constructor = new Proxy(Class, { apply: refuse });
+    return prototype.constructor;
   }
   // The objects of a class share the functions: V8 would keep a hidden class for each object.
   function defineGetters(object, getters) {
@@ -265,11 +290,18 @@ const __sqlite = (() => {
     };
   }
 
+  // Node 26 refuses the row id that a number does not hold exactly; before, it is rounded.
+  function rowNumber(text) {
+    const number = Number(text);
+    if (Number.isSafeInteger(number) || !nodeAtLeast(26)) return number;
+    return fail('RangeError', 'ERR_OUT_OF_RANGE', `Value is too large to be represented as a JavaScript number: ${text}`);
+  }
   // What each way to run a statement makes of the engine's reply.
   const RESULTS = {
     run({ changes, rowid }, { readBigInts }) {
-      const counter = readBigInts ? BigInt : Number;
-      return { changes: counter(changes), lastInsertRowid: counter(rowid) };
+      const counter = readBigInts ? BigInt : rowNumber;
+      const lastInsertRowid = counter(rowid);
+      return nodeAtLeast(24) ? { changes: counter(changes), lastInsertRowid } : { lastInsertRowid, changes: counter(changes) };
     },
     get({ columns, rows }, { returnArrays }) {
       return rows.length ? shapeRow(columns, rows[0], returnArrays) : undefined;
@@ -288,6 +320,7 @@ const __sqlite = (() => {
     #id;
     #state;
     #flags;
+    static owns(value) { return #id in value; }
 
     constructor(token, state, sql, flags, tagged = false) {
       if (token !== CONSTRUCT) fail('Error', 'ERR_ILLEGAL_CONSTRUCTOR', 'Illegal constructor');
@@ -382,8 +415,8 @@ const __sqlite = (() => {
   class StatementSyncIterator extends IteratorBase {
     #call;
     #flags;
-    #columns;
     #finished = false;
+    static owns(value) { return #call in value; }
 
     constructor(token, call, flags) {
       super();
@@ -395,11 +428,12 @@ const __sqlite = (() => {
       if (this.#finished) return this.return();
       const reply = this.#call('next');
       if (reply.done) {
-        this.#finished = true;
+        this.#finished = nodeAtLeast(24); // Node 22 begins again
         return iteratorResult(null, true);
       }
-      if (reply.columns) this.#columns = reply.columns;
-      return iteratorResult(shapeRow(this.#columns, reply.row, this.#flags.returnArrays), false);
+      // (kept with the flags of the statement: in Node 22 its iterators share the rows)
+      if (reply.columns) this.#flags.columns = reply.columns;
+      return iteratorResult(shapeRow(this.#flags.columns, reply.row, this.#flags.returnArrays), false);
     }
     // After the end it only asks whether the statement is still there.
     return() {
@@ -416,6 +450,7 @@ const __sqlite = (() => {
   class Session {
     #id;
     #database;
+    static owns(value) { return #id in value; }
 
     constructor(token, database, options) {
       if (token !== CONSTRUCT) fail('Error', 'ERR_ILLEGAL_CONSTRUCTOR', 'Illegal constructor');
@@ -453,6 +488,7 @@ const __sqlite = (() => {
     #database;
     #capacity;
     #statements = new Map();
+    static owns(value) { return #capacity in value; }
 
     constructor(token, database, capacity) {
       if (token !== CONSTRUCT) fail('Error', 'ERR_ILLEGAL_CONSTRUCTOR', 'Illegal constructor');
@@ -530,6 +566,7 @@ const __sqlite = (() => {
     limits() { return states.get(this).limitsObject ??= limitsOf(this); },
   };
   class DatabaseSync {
+    static owns(value) { return states.has(value); }
     constructor(path, options) {
       const location = locationOf(path);
       const settings = readOptions(arguments.length > 1, options);
@@ -636,7 +673,13 @@ const __sqlite = (() => {
       try { this.close(); } catch { /* it stays as it is */ }
     }
   }
-  showMethods(StatementSync, StatementSyncIterator, Session, SQLTagStore, DatabaseSync);
+  shown(StatementSyncIterator);
+  shown(SQLTagStore);
+  const classes = {
+    DatabaseSync: shown(DatabaseSync, () => fail('TypeError', 'ERR_CONSTRUCT_CALL_REQUIRED', 'Cannot call constructor without `new`')),
+    StatementSync: shown(StatementSync),
+    Session: shown(Session),
+  };
 
   const BACKUP_NAMES = { source: 'main', target: 'main' };
   function backupRate(rate) {
@@ -700,7 +743,7 @@ const __sqlite = (() => {
     SQLITE_IGNORE: 2,
   };
   ACTIONS.forEach((action, code) => { constants[`SQLITE_${action}`] = code; });
-  return { DatabaseSync, StatementSync, Session, constants, backup };
+  return { ...classes, constants, backup };
 })();
 // What `require('node:sqlite')` returns: Node prints its ExperimentalWarning on each load,
 // here once per file (a file's loads share one `__loop.gen`).

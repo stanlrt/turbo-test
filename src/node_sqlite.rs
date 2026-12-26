@@ -30,10 +30,14 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::ffi::{c_char, c_int, CStr, CString};
 use std::rc::Rc;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 /// 2^53 - 1: the largest integer a JavaScript number holds exactly.
-pub const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
+const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
+
+/// An id that no table gives.
+const NO_STATEMENT: u32 = 0;
 
 /// Everything this thread holds open.
 #[derive(Default)]
@@ -208,6 +212,12 @@ pub fn flag(request: &Json, key: &str) -> bool {
 
 pub fn items<'a>(request: &'a Json, key: &str) -> &'a [Json] {
     request[key].as_array().map_or(&[], Vec::as_slice)
+}
+
+/// Whether `--node-features` asks for this version of Node or a newer one.
+pub fn node_at_least(version: u32) -> bool {
+    static LEVEL: OnceLock<u32> = OnceLock::new();
+    *LEVEL.get_or_init(crate::runner::node_features) >= version
 }
 
 fn not_open() -> Fault {
@@ -420,11 +430,23 @@ fn prepare(request: &Request) -> Result<Json, Fault> {
     let database = database_of(request)?;
     let owner = request.values.owner.clone();
     let is_tagged = flag(request, "tagged");
-    let statement = Statement::prepare(database, text(request, "sql"), owner, is_tagged)?;
+    let sql = text(request, "sql");
+    let Some(statement) = Statement::prepare(database, sql, owner, is_tagged)? else {
+        return without_statement();
+    };
     Ok(REGISTRY.with(|registry| {
         registry.statements.sweep(Statement::is_abandoned);
         json!(registry.statements.insert(|id| statement.known_as(id)))
     }))
+}
+
+/// Node 22 gives a statement for SQL that has none. It is one that has been finalized.
+fn without_statement() -> Result<Json, Fault> {
+    if node_at_least(24) {
+        let message = "The SQL query contains no statements.";
+        return Err(Fault::new("TypeError", "ERR_INVALID_ARG_VALUE", message));
+    }
+    Ok(json!(NO_STATEMENT))
 }
 
 /// `close()` of a statement.
@@ -609,14 +631,27 @@ pub fn out_of_range(value: i64) -> Fault {
     )
 }
 
+/// Whether an integer can be a JavaScript number. Before Node 26 the smallest one is rounded.
+pub fn is_number(value: i64) -> bool {
+    value.unsigned_abs() <= MAX_SAFE_INTEGER || (value == i64::MIN && !node_at_least(26))
+}
+
 fn integer_cell(value: i64, big_ints: bool) -> Result<Json, Fault> {
     if big_ints {
         return Ok(json!({"int": value.to_string()}));
     }
-    if value.unsigned_abs() > MAX_SAFE_INTEGER {
+    if !is_number(value) {
         return Err(out_of_range(value));
     }
     Ok(json!(value))
+}
+
+/// The text that JavaScript gets: Node 22 reads it up to a null character.
+pub fn readable(text: &[u8]) -> &[u8] {
+    let end = text
+        .iter()
+        .position(|byte| *byte == 0 && !node_at_least(24));
+    &text[..end.unwrap_or(text.len())]
 }
 
 fn real_cell(value: f64) -> Json {
@@ -632,7 +667,7 @@ pub fn cell(value: ValueRef<'_>, big_ints: bool) -> Result<Json, Fault> {
         ValueRef::Null => Ok(Json::Null),
         ValueRef::Integer(integer) => integer_cell(integer, big_ints),
         ValueRef::Real(real) => Ok(real_cell(real)),
-        ValueRef::Text(bytes) => Ok(json!(String::from_utf8_lossy(bytes))),
+        ValueRef::Text(bytes) => Ok(json!(String::from_utf8_lossy(readable(bytes)))),
         ValueRef::Blob(bytes) => Ok(bytes_cell(bytes)),
     }
 }
@@ -655,7 +690,7 @@ fn query(request: &Request) -> Result<Json, Fault> {
 }
 
 /// `iterate`: bind the statement and leave it unstepped. Its iterators know by the generation
-/// whether they are still the last one.
+/// whether they are still the last one. In Node 22 all of them step the same statement.
 fn iterate(request: &Request) -> Result<Json, Fault> {
     let statement = idle_statement(request)?;
     statement.restart(request)?;
@@ -665,7 +700,7 @@ fn iterate(request: &Request) -> Result<Json, Fault> {
 /// `next`: one more row, or `{"done": true}`.
 fn next(request: &Request) -> Result<Json, Fault> {
     let statement = idle_statement(request)?;
-    if number(request, "generation") != statement.generation() {
+    if node_at_least(24) && number(request, "generation") != statement.generation() {
         return Err(Fault::state("iterator was invalidated"));
     }
     let _busy = statement.occupy();

@@ -12,15 +12,9 @@ const LAST: u16 = 0xDBFF;
 
 pub(crate) fn bind(scope: &mut v8::PinScope, global: v8::Local<v8::Object>) {
     reachable::reset();
-    for (name, function) in [
-        ("__ttPathOfBytes", v8::Function::new(scope, native_of_bytes)),
-        ("__ttPathBytes", v8::Function::new(scope, native_bytes)),
-        ("__ttChdir", v8::Function::new(scope, native_chdir)),
-    ] {
-        if let Some((key, function)) = v8::String::new(scope, name).zip(function) {
-            global.set(scope, key.into(), function.into());
-        }
-    }
+    crate::runner::bind_fn(scope, global, "__ttPathOfBytes", native_of_bytes);
+    crate::runner::bind_fn(scope, global, "__ttPathBytes", native_bytes);
+    crate::runner::bind_fn(scope, global, "__ttChdir", native_chdir);
 }
 
 /// The path of a file call, as an argument of a native function.

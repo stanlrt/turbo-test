@@ -126,3 +126,12 @@ fn a_reused_isolate_closes_the_databases_a_file_left_open() {
     );
     passed(&run, 2);
 }
+
+#[test]
+fn without_node_features_it_does_what_only_node_22_does() {
+    let p = project("sqlite-node22");
+    let source = include_str!("data/node-sqlite/node22.test.cjs");
+    p.file("node22.test.cjs", source);
+    let run = turbo_test(&p.dir, &["--reporter", "json", "--globals"], &[]);
+    passed(&run, 3);
+}

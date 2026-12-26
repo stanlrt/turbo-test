@@ -91,6 +91,16 @@ All notable changes to `@miaskiewicz/turbo-test`. Format based on
   `fs.mkdtemp` gives back a relative name for a relative prefix, and a relative `cwd` of a child process starts at the
   folder of the test.
 - `parentPath` of a `Dirent` and `path` of a `Dir` are the path as it was given, also after `process.chdir`.
+- `node:sqlite`: a class that is called without `new` and a method that is called for another object fail with Node's errors.
+- `node:sqlite` reads and binds by the version of Node: -2^63 is rounded before 26, text ends at a null character in 22, and
+  empty and detached buffers are NULL or an empty blob. `run()` gives its two numbers in the order of the version.
+- `node:sqlite`: without `--node-features 24`, a statement that runs while its iterator is open restarts the iterator, as in
+  Node 22. The iterator failed as in Node 24.
+- `node:sqlite`: `prepare()` accepts SQL without a statement as Node 22 does, unless `--node-features` is 24 or 26: what
+  it gives says that it was finalized.
+- `node:sqlite` works while a test has replaced `JSON.parse`, `JSON.stringify` or `Buffer`.
+- A panic in a native function of the runtime is an error of the test that called it. It ended the whole run.
+- `node:sqlite`: a `timeout` that is no 32-bit integer is refused, as in Node. It ended the whole run.
 - The key functions of `node:crypto` check their arguments as Node does, in its order and with its codes. They read
   PKCS#8 of version 2, a PEM with text around it, an `ArrayBuffer` and a text with an `encoding`, and
   `generateKeyPair` writes JWK. An error of `sign` or `verify` goes to their callback. `crypto.diffieHellman` throws

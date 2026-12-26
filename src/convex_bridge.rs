@@ -51,18 +51,8 @@ fn native_convex_destroy(
 
 /// Bind `globalThis.__ttConvexCall` and `globalThis.__ttConvexDestroy`.
 pub fn install(scope: &mut v8::PinScope, global: v8::Local<v8::Object>) {
-    if let (Some(key), Some(func)) = (
-        v8::String::new(scope, "__ttConvexCall"),
-        v8::Function::new(scope, native_convex_call),
-    ) {
-        global.set(scope, key.into(), func.into());
-    }
-    if let (Some(key), Some(func)) = (
-        v8::String::new(scope, "__ttConvexDestroy"),
-        v8::Function::new(scope, native_convex_destroy),
-    ) {
-        global.set(scope, key.into(), func.into());
-    }
+    crate::runner::bind_fn(scope, global, "__ttConvexCall", native_convex_call);
+    crate::runner::bind_fn(scope, global, "__ttConvexDestroy", native_convex_destroy);
 }
 
 #[cfg(test)]

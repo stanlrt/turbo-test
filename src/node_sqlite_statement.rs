@@ -77,13 +77,13 @@ impl Drop for Finished<'_> {
 }
 
 impl Statement {
-    /// The first statement of `sql`: text after it is ignored.
+    /// The first statement of `sql`, if it has one: text after it is ignored.
     pub fn prepare(
         database: Rc<Database>,
         sql: &str,
         owner: Option<v8::Weak<v8::Value>>,
         is_tagged: bool,
-    ) -> Result<Statement, Fault> {
+    ) -> Result<Option<Statement>, Fault> {
         let sql = c_text(sql);
         let mut handle = std::ptr::null_mut();
         // SAFETY: the connection is open and `sql` ends with a null character.
@@ -91,15 +91,14 @@ impl Statement {
             let tail = std::ptr::null_mut();
             ffi::sqlite3_prepare_v2(database.handle(), sql.as_ptr(), -1, &mut handle, tail)
         })?;
-        let handle = NonNull::new(handle).ok_or_else(|| {
-            let message = "The SQL query contains no statements.";
-            Fault::new("TypeError", "ERR_INVALID_ARG_VALUE", message)
-        })?;
+        let Some(handle) = NonNull::new(handle) else {
+            return Ok(None);
+        };
         let counter = ffi::SQLITE_STMTSTATUS_MEMUSED;
         // SAFETY: the statement is live.
         let bytes = i64::from(unsafe { ffi::sqlite3_stmt_status(handle.as_ptr(), counter, 0) });
         BYTES.set(BYTES.get() + bytes);
-        Ok(Statement {
+        Ok(Some(Statement {
             bytes,
             is_tagged,
             handle,
@@ -110,7 +109,7 @@ impl Statement {
             generation: Cell::new(0),
             named: Cell::new(false),
             id: 0,
-        })
+        }))
     }
 
     /// The id JavaScript knows it by, which the database notes until it is finalized.
@@ -257,9 +256,10 @@ impl Statement {
         if index > 0 {
             return Some(index);
         }
+        // (the bare name, too, ends at a null character)
         let names = self.bare_names.borrow();
-        let index = names.as_ref().filter(|_| allow_bare)?.get(key)?;
-        Some(*index)
+        let bare = names.as_ref().filter(|_| allow_bare)?;
+        bare.get(full.to_str().ok()?).copied()
     }
 
     fn bind_value(&self, index: c_int, cell: &Json) -> Result<(), Fault> {

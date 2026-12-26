@@ -397,3 +397,65 @@ test('backup() copies to a file, a part at a time', async () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('a timeout that is no 32-bit integer is refused', () => {
+  const refused = typeError('The "options.timeout" argument must be an integer.');
+  for (const timeout of [2 ** 31, -(2 ** 31) - 1, 2 ** 53, 1e300, 0.5, NaN]) {
+    assert.throws(() => new DatabaseSync(':memory:', { timeout }), refused);
+  }
+  for (const timeout of [2 ** 31 - 1, -(2 ** 31), -1]) new DatabaseSync(':memory:', { timeout }).close();
+});
+
+test('it uses its own JSON and Buffer', () => {
+  const db = new DatabaseSync(':memory:');
+  const { parse, stringify } = JSON;
+  const { Buffer } = globalThis;
+  JSON.parse = () => 'mocked';
+  JSON.stringify = () => 'mocked';
+  globalThis.Buffer = undefined;
+  let row;
+  try { row = db.prepare('SELECT ? AS a, ? AS b').get('text', new Uint8Array([1, 2, 3]).subarray(1)); } finally {
+    Object.assign(JSON, { parse, stringify });
+    globalThis.Buffer = Buffer;
+  }
+  assert.deepEqual({ ...row }, { a: 'text', b: new Uint8Array([2, 3]) });
+});
+
+test('SQL without a statement is refused', () => {
+  for (const sql of ['', '  ', '-- nothing']) {
+    assert.throws(() => orchard().prepare(sql), { name: 'TypeError', code: 'ERR_INVALID_ARG_VALUE', message: 'The SQL query contains no statements.' });
+  }
+});
+
+test('the smallest integer, empty buffers and null characters', () => {
+  const db = orchard();
+  const select = db.prepare('SELECT ? AS v');
+  if (globalThis.it || process.version.startsWith('v24.')) { // Node 26 does otherwise
+    assert.equal(select.get(-(2n ** 63n)).v, -(2 ** 63));
+    assert.equal(select.get(new ArrayBuffer(0)).v, null);
+  }
+  assert.deepEqual(select.get(new Uint8Array(0)).v, new Uint8Array(0));
+  const bytes = new DataView(new ArrayBuffer(2));
+  structuredClone(bytes.buffer, { transfer: [bytes.buffer] });
+  assert.deepEqual(select.get(bytes).v, new Uint8Array(0));
+  assert.equal(select.get('a\0b').v, 'a\0b');
+  assert.equal(db.prepare('SELECT $a AS v').get({ 'a\0x': 1 }).v, 1);
+  assert.deepEqual(Object.keys(select.run(1)), ['changes', 'lastInsertRowid']);
+});
+
+test('a call without new and one for another object are refused', () => {
+  const illegal = { name: 'TypeError', message: 'Illegal invocation' };
+  const db = orchard();
+  const statement = db.prepare('SELECT 1 AS v');
+  const iterator = statement.iterate();
+  assert.throws(() => DatabaseSync(':memory:'), { name: 'TypeError', code: 'ERR_CONSTRUCT_CALL_REQUIRED', message: 'Cannot call constructor without `new`' });
+  for (const Class of [statement.constructor, Session]) assert.throws(() => Class(), { name: 'Error', code: 'ERR_ILLEGAL_CONSTRUCTOR' });
+  for (const other of [undefined, 1, {}, statement]) assert.throws(() => db.exec.call(other, 'SELECT 1'), illegal);
+  for (const other of [null, {}, db]) {
+    assert.throws(() => statement.get.call(other), illegal);
+    assert.throws(() => iterator.next.call(other), illegal);
+  }
+  class Own extends DatabaseSync { ask() { return this.prepare('SELECT 7 AS v').get().v; } }
+  assert.equal(new Own(':memory:').ask(), 7);
+  assert.ok(db instanceof DatabaseSync && db.constructor === DatabaseSync);
+});

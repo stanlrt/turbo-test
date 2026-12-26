@@ -534,18 +534,12 @@ fn only_the_first_statement_is_prepared() {
 }
 
 #[test]
-fn sql_without_a_statement_is_refused() {
+fn sql_without_a_statement_gives_one_that_is_finalized() {
     let id = open_memory();
     for sql in ["", "   ", "-- just a comment"] {
-        assert_eq!(
-            error_of(&prepared(id, sql)),
-            (
-                "TypeError",
-                "ERR_INVALID_ARG_VALUE",
-                "The SQL query contains no statements."
-            ),
-            "{sql:?}"
-        );
+        let nothing = prepared(id, sql)["ok"].clone();
+        let reply = execute("run", &nothing, json!({}));
+        assert_eq!(error_of(&reply).2, "statement has been finalized");
     }
 }
 
@@ -588,15 +582,15 @@ fn an_iterator_steps_one_row_at_a_time_until_done() {
 }
 
 #[test]
-fn an_iterator_ends_when_its_statement_runs_again() {
+fn an_iterator_begins_again_with_its_statement_as_in_node_22() {
     let id = open_memory();
     let rows = start(id, "SELECT 1 AS n UNION ALL SELECT 2", json!({}));
+    assert_eq!(pull(&rows)["ok"]["row"], json!([1]));
     assert_eq!(
         execute("get", &rows.0, json!({}))["ok"]["rows"],
         json!([[1]])
     );
-    let invalid = ("Error", "ERR_INVALID_STATE", "iterator was invalidated");
-    assert_eq!(error_of(&pull(&rows)), invalid);
+    assert_eq!(pull(&rows)["ok"], json!({"row": [1], "columns": ["n"]}));
 }
 
 #[test]

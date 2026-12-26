@@ -13060,9 +13060,9 @@ pub(crate) fn bind_fn(
     scope: &mut v8::PinScope,
     target: v8::Local<v8::Object>,
     name: &str,
-    f: impl v8::MapFnTo<v8::FunctionCallback>,
+    f: impl crate::native_guard::Native,
 ) {
-    let tmpl = v8::FunctionTemplate::new(scope, f);
+    let tmpl = v8::FunctionTemplate::new(scope, crate::native_guard::guarded(f));
     let func = tmpl.get_function(scope).unwrap();
     let key = v8::String::new(scope, name).unwrap();
     target.set(scope, key.into(), func.into());
@@ -14511,18 +14511,22 @@ fn install_backend_natives(scope: &mut v8::PinScope, global: v8::Local<v8::Objec
     );
 }
 
-/// Stack / CI / snapshot-update / name-pattern globals for the runtime, from the CLI's env.
-fn install_runtime_flags(scope: &mut v8::PinScope) {
-    // `--node-features 22|24|26` / `TURBO_NODE_FEATURES` / config `test.nodeFeatures`
-    // (turbo-test#453): which Node version's behaviour baseline-vs-opt-in gates read. 22 (LTS,
-    // what the four Flux apps run on) is the baseline and default. Installed here (not at
-    // snapshot time) so the flag is live per run — a cached snapshot ships no stale value.
-    let node_features = match std::env::var("TURBO_NODE_FEATURES").as_deref() {
-        Ok("22") => 22,
+/// `--node-features 22|24|26` / `TURBO_NODE_FEATURES` / config `test.nodeFeatures`
+/// (turbo-test#453): which Node version's behaviour baseline-vs-opt-in gates read. 22 (LTS,
+/// what the four Flux apps run on) is the baseline and default.
+pub(crate) fn node_features() -> u32 {
+    match std::env::var("TURBO_NODE_FEATURES").as_deref() {
         Ok("24") => 24,
         Ok("26") => 26,
         _ => 22,
-    };
+    }
+}
+
+/// Stack / CI / snapshot-update / name-pattern globals for the runtime, from the CLI's env.
+fn install_runtime_flags(scope: &mut v8::PinScope) {
+    // Installed here (not at snapshot time) so the flag is live per run — a cached snapshot ships
+    // no stale value.
+    let node_features = node_features();
     compile_and_run(
         scope,
         &format!("globalThis.__ttNodeFeatures={node_features};globalThis.__ttNodeFeaturesSet();"),
