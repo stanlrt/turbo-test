@@ -107,6 +107,10 @@ pub(crate) fn shared_runtime_source() -> String {
             ),
             ("/* __TT_NODE_CONSOLE__ */", include_str!("node_console.js")),
             (
+                "/* __TT_NODE_TEXT_CODEC_STREAMS__ */",
+                include_str!("node_text_codec_streams.js"),
+            ),
+            (
                 "/* __TT_NODE_CONSUMERS__ */",
                 include_str!("node_stream_consumers.js"),
             ),

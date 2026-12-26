@@ -160,6 +160,7 @@ set. The `cancel` method of a transformer is not called.
 
 A `TransformStream` has backpressure: a chunk is transformed once somebody reads or the readable
 queue has room. The `highWaterMark` of its readable side is 0 by default, so a write waits for a read.
+`TextEncoderStream` and `TextDecoderStream` are globals and transforms of this kind.
 
 Zlib buffer helpers and streams exchange real compressed bytes with Node. Unsupported
 dictionary/tuning options report explicit errors; see `src/node_zlib.js` for accepted

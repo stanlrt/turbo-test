@@ -1997,6 +1997,14 @@ if (typeof globalThis.global === 'undefined') globalThis.global = globalThis;
 // Tell React it's in a test act() environment: concurrent work defers to the act queue instead
 // of the real (MessageChannel) scheduler, so act() flushing doesn't re-enter React's work loop
 // ("Should not already be working"). @testing-library/react sets this; our env must too.
+// Node's inspect output of a web stream class: its name and the values of `keys`. `read` gives the
+// object that has them.
+const __webStreamInspect = (name, keys, read = (stream) => stream) => function inspectWebStream(depth, options, inspect) {
+  if (depth < 0) return `[${name}]`;
+  const source = read(this);
+  const shown = Object.fromEntries(keys.map((key) => [key, source[key]]));
+  return `${name} ${inspect(shown, { ...options, depth: depth === null ? null : Math.max(depth - 1, 0) })}`;
+};
 if (typeof globalThis.TransformStream === 'undefined') {
   // `silent` pre-attaches a no-op catch: `reader.closed` / `writer.closed` reject when the stream
   // errors, and a test that never touches them must not trip an unhandled-rejection report.
@@ -2239,7 +2247,7 @@ if (typeof globalThis.TransformStream === 'undefined') {
     s._closedFlag = true;
     const p = s._chain.then(() => (typeof s._sink.close === 'function' ? s._sink.close(s._ctrl) : undefined));
     s._chain = p;
-    p.then(() => s._closedD.resolve(undefined), (e) => { s._err = { e }; s._closedD.reject(e); });
+    p.then(() => { s._finished = true; s._closedD.resolve(undefined); }, (e) => { s._err = { e }; s._closedD.reject(e); });
     return __sQuiet(p.then(() => undefined));
   };
   const __wsAbort = (s, reason) => {
@@ -2356,6 +2364,13 @@ if (typeof globalThis.TransformStream === 'undefined') {
       if (typeof t.start === 'function') t.start(ctrl);
     }
   }
+
+  const __sState = (s, ended, open) => (s._err ? 'errored' : ended ? 'closed' : open);
+  const __sInspect = (Stream, name, keys, read) => {
+    Object.defineProperty(Stream.prototype, Symbol.for('nodejs.util.inspect.custom'), { value: __webStreamInspect(name, keys, read), writable: true, configurable: true });
+  };
+  __sInspect(ReadableStream, 'ReadableStream', ['locked', 'state', 'supportsBYOB'], (s) => ({ locked: s.locked, state: __sState(s, s._closed && !s._queue.length, 'readable'), supportsBYOB: false }));
+  __sInspect(WritableStream, 'WritableStream', ['locked', 'state'], (s) => ({ locked: s.locked, state: __sState(s, s._finished, 'writable') }));
 
   globalThis.ReadableStream = ReadableStream;
   globalThis.ReadableStreamDefaultReader = ReadableStreamDefaultReader;
@@ -4581,6 +4596,7 @@ const __worker_threads = {
   markAsUntransferable: (o) => { if (o !== null && (typeof o === 'object' || typeof o === 'function')) __untransferable.add(o); },
   isMarkedAsUntransferable: (o) => o !== null && (typeof o === 'object' || typeof o === 'function') && __untransferable.has(o),
 };
+/* __TT_NODE_TEXT_CODEC_STREAMS__ */
 /* __TT_NODE_CONSUMERS__ */
 /* __TT_NODE_CONSOLE_TABLE__ */
 /* __TT_NODE_CONSOLE__ */
