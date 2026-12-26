@@ -199,6 +199,24 @@ pub fn capture_resolution_input(path: &Path) {
     }
 }
 
+/// What the resolver read and what it looked for.
+pub fn capture_resolution(inputs: &oxc_resolver::ResolveContext) {
+    for path in &inputs.file_dependencies {
+        capture_resolution_input(path);
+    }
+    for path in &inputs.missing_dependencies {
+        capture_resolution_candidate(path);
+    }
+}
+
+/// A config that is not there, or whose links cannot be read: then the test file always runs again.
+pub fn capture_unknown_config(path: &Path) {
+    if !path.exists() {
+        return capture_resolution_input(path);
+    }
+    capture_resolution_value(key(path), || UNREADABLE.into());
+}
+
 pub fn capture(path: &Path) {
     ACTIVE.with(|active| {
         let mut active = active.borrow_mut();

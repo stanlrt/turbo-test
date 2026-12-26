@@ -1256,6 +1256,7 @@ fn resolve_via_oxc_from(
     lookup_dir: &Path,
     esm: bool,
 ) -> Option<PathBuf> {
+    capture_nearer_tsconfigs(config_dir);
     let resolved = resolve_with_recorded_inputs(&resolver_for(config_dir, esm), lookup_dir, spec)
         .or_else(|e| {
             if esm {
@@ -1277,6 +1278,57 @@ fn resolve_via_oxc_from(
     c.is_file().then_some(c)
 }
 
+/// A `tsconfig.json` that appears between `dir` and the one it has now would apply instead.
+fn capture_nearer_tsconfigs(dir: &Path) {
+    if !crate::run_history::enabled()
+        || in_node_modules(dir)
+        || crate::plugin_transforms::selected_tsconfig().is_some()
+    {
+        return;
+    }
+    let found = nearest_tsconfig(dir);
+    let holder = found.as_deref().and_then(Path::parent);
+    for nearer in dir.ancestors().take_while(|dir| Some(*dir) != holder) {
+        crate::run_history::capture_resolution_candidate(&nearer.join("tsconfig.json"));
+    }
+}
+
+/// The tsconfig of the resolver's options, which `resolve` takes by itself. Its files are inputs of
+/// every test file that resolves with it.
+fn recorded_tsconfig(
+    resolver: &ProjectResolver,
+) -> Result<Option<std::sync::Arc<oxc_resolver::TsConfig>>, oxc_resolver::ResolveError> {
+    thread_local! {
+        static CHAINS: RefCell<HashMap<PathBuf, crate::run_history::Fingerprints>> = RefCell::new(HashMap::new());
+    }
+    let Some(oxc_resolver::TsconfigDiscovery::Manual(options)) = &resolver.options().tsconfig
+    else {
+        return Ok(None);
+    };
+    let file = &options.config_file;
+    let tsconfig = resolver.resolve_tsconfig(file);
+    if let Some(inputs) = CHAINS.with(|chains| chains.borrow().get(file).cloned()) {
+        crate::run_history::replay_resolution_inputs(&inputs);
+        return tsconfig.map(Some);
+    }
+    let (_, inputs) = crate::run_history::collect_resolution_inputs(|| {
+        let mut seen = std::collections::HashSet::new();
+        crate::ts_cjs_interop::capture_config_chain(file, &mut seen);
+        for reference in tsconfig
+            .iter()
+            .flat_map(|config| &config.references_resolved)
+        {
+            crate::ts_cjs_interop::capture_config_chain(&reference.path, &mut seen);
+        }
+    });
+    CHAINS.with(|chains| {
+        chains
+            .borrow_mut()
+            .insert(file.clone(), inputs.unwrap_or_default())
+    });
+    tsconfig.map(Some)
+}
+
 fn resolve_with_recorded_inputs(
     resolver: &ProjectResolver,
     directory: &Path,
@@ -1285,14 +1337,10 @@ fn resolve_with_recorded_inputs(
     if !crate::run_history::enabled() {
         return resolver.resolve(directory, spec);
     }
+    let tsconfig = recorded_tsconfig(resolver)?;
     let mut inputs = oxc_resolver::ResolveContext::default();
-    let resolved = resolver.resolve_with_context(directory, spec, None, &mut inputs);
-    for path in inputs.file_dependencies {
-        crate::run_history::capture_resolution_input(&path);
-    }
-    for path in inputs.missing_dependencies {
-        crate::run_history::capture_resolution_candidate(&path);
-    }
+    let resolved = resolver.resolve_with_context(directory, spec, tsconfig.as_deref(), &mut inputs);
+    crate::run_history::capture_resolution(&inputs);
     if let Some(package) = resolved
         .as_ref()
         .ok()
