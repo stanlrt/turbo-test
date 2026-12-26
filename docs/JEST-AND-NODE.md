@@ -162,6 +162,10 @@ A `TransformStream` has backpressure: a chunk is transformed once somebody reads
 queue has room. The `highWaterMark` of its readable side is 0 by default, so a write waits for a read.
 `TextEncoderStream` and `TextDecoderStream` are globals and transforms of this kind.
 
+`CountQueuingStrategy` and `ByteLengthQueuingStrategy` are globals. The `highWaterMark` and `size()` of
+a strategy are converted and checked as in Node, and set the `desiredSize` of readable and writable
+streams and when `writer.ready` waits.
+
 Zlib buffer helpers and streams exchange real compressed bytes with Node. Unsupported
 dictionary/tuning options report explicit errors; see `src/node_zlib.js` for accepted
 options and `tests/data/buffer-085/brotli-streams.cjs` for stream controls.

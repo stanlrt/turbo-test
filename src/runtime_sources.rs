@@ -111,6 +111,10 @@ pub(crate) fn shared_runtime_source() -> String {
                 include_str!("node_text_codec_streams.js"),
             ),
             (
+                "/* __TT_NODE_QUEUING_STRATEGIES__ */",
+                include_str!("node_queuing_strategies.js"),
+            ),
+            (
                 "/* __TT_NODE_CONSUMERS__ */",
                 include_str!("node_stream_consumers.js"),
             ),

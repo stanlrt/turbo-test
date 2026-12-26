@@ -2005,6 +2005,7 @@ const __webStreamInspect = (name, keys, read = (stream) => stream) => function i
   const shown = Object.fromEntries(keys.map((key) => [key, source[key]]));
   return `${name} ${inspect(shown, { ...options, depth: depth === null ? null : Math.max(depth - 1, 0) })}`;
 };
+const __sError = (Type, code, message) => Object.assign(new Type(message), { code });
 if (typeof globalThis.TransformStream === 'undefined') {
   // `silent` pre-attaches a no-op catch: `reader.closed` / `writer.closed` reject when the stream
   // errors, and a test that never touches them must not trip an unhandled-rejection report.
@@ -2020,12 +2021,43 @@ if (typeof globalThis.TransformStream === 'undefined') {
   const __sQuiet = (p) => { p.catch(() => {}); return p; };
   const __sInvalidState = (what) => Object.assign(new TypeError(`Invalid state: ${what}`), { code: 'ERR_INVALID_STATE' });
 
+  // ---- queuing strategies, with Node's conversions and errors ----
+  // Node 24 tells the value that was given, Node 22 the number that it became.
+  const __sShown = (value) => {
+    const shown = __util.inspect(value);
+    return shown.length > 128 ? `${shown.slice(0, 128)}...` : shown;
+  };
+  const __sInvalid = (kind, value, number) => __sError(RangeError, 'ERR_INVALID_ARG_VALUE', `The ${kind} is invalid. Received ${__sShown(globalThis.__ttNodeFeatures >= 24 ? value : number)}`);
+  const __sHighWaterMark = (value, fallback) => {
+    if (value === undefined) return fallback;
+    const number = +value;
+    if (Number.isNaN(number) || number < 0) throw __sInvalid("property 'strategy.highWaterMark'", value, number);
+    return number;
+  };
+  const __sSizeFn = (size) => {
+    if (size === undefined) return () => 1;
+    if (typeof size !== 'function') throw __sError(TypeError, 'ERR_INVALID_ARG_TYPE', `The "strategy.size" property must be of type function. Received ${__bufferReceived(size)}`);
+    return size;
+  };
+  const __sIsStrategy = (value) => value === undefined || value === null || typeof value === 'object' || typeof value === 'function';
+  const __sStrategy = (strategy, name = 'strategy', fallback = 1) => {
+    if (!__sIsStrategy(strategy)) throw __sError(TypeError, 'ERR_INVALID_ARG_TYPE', `The "${name}" argument must be of type object. Received ${__bufferReceived(strategy)}`);
+    const size = strategy?.size;
+    return { highWaterMark: __sHighWaterMark(strategy?.highWaterMark, fallback), size: __sSizeFn(size) };
+  };
+  const __sMeasure = (sizeFn, chunk) => {
+    const size = sizeFn(chunk);
+    const number = +size;
+    if (!Number.isFinite(number) || number < 0) throw __sInvalid("argument 'size'", size, number);
+    return number;
+  };
+
   // ---- readable ----
   // Ask the source for more data. Re-pulls only when the last pull actually enqueued something,
   // so a source whose pull() never enqueues can't spin forever.
   const __rsPull = (s) => {
     if (s._err || s._closed || s._pulling || typeof s._src.pull !== 'function') return;
-    if (s._queue.length >= s._hwm && !s._pending.length) return;
+    if (s._qsize >= s._hwm && !s._pending.length) return;
     s._pulling = true;
     const before = s._enq;
     Promise.resolve(s._startP)
@@ -2037,9 +2069,16 @@ if (typeof globalThis.TransformStream === 'undefined') {
   };
   // A read wants a chunk: from the source, or from the writable side of a TransformStream.
   const __rsWant = (s) => { __rsPull(s); if (s._wanted) s._wanted(); };
+  // Take the oldest chunk off the queue; the size of an emptied queue is exactly 0 again.
+  const __rsDequeue = (s) => {
+    const { chunk, size } = s._queue.shift();
+    s._qsize = s._queue.length ? s._qsize - size : 0;
+    return chunk;
+  };
+  const __rsClear = (s) => { s._queue.length = 0; s._qsize = 0; };
   const __rsRead = (s) => {
     if (s._queue.length) {
-      const value = s._queue.shift();
+      const value = __rsDequeue(s);
       // A close() with chunks still queued stays readable until they drain (spec behavior).
       if (s._closed && !s._queue.length) s._closedD.resolve(undefined);
       __rsWant(s);
@@ -2056,7 +2095,7 @@ if (typeof globalThis.TransformStream === 'undefined') {
   const __rsCancel = (s, reason) => {
     if (s._err) return Promise.reject(s._err.e);
     if (__rsEnded(s)) return Promise.resolve(undefined);
-    s._queue.length = 0;
+    __rsClear(s);
     if (!s._closed) {
       s._closed = true;
       for (const p of s._pending.splice(0)) p.resolve({ value: undefined, done: true });
@@ -2073,15 +2112,18 @@ if (typeof globalThis.TransformStream === 'undefined') {
       const s = this._s;
       if (s._err) return null;
       if (s._closed) return 0;
-      return s._hwm - s._queue.length;
+      return s._hwm - s._qsize;
     }
     enqueue(chunk) {
       const s = this._s;
       if (s._closed || s._err) throw new TypeError('Cannot enqueue a chunk into a closed or errored readable stream');
       s._enq++;
       const p = s._pending.shift();
-      if (p) p.resolve({ value: chunk, done: false });
-      else s._queue.push(chunk);
+      if (p) { p.resolve({ value: chunk, done: false }); return; }
+      let size;
+      try { size = __sMeasure(s._sizeFn, chunk); } catch (e) { this.error(e); throw e; }
+      s._queue.push({ chunk, size });
+      s._qsize += size;
     }
     close() {
       const s = this._s;
@@ -2094,7 +2136,7 @@ if (typeof globalThis.TransformStream === 'undefined') {
       const s = this._s;
       if (s._err) return;
       s._err = { e };
-      s._queue.length = 0;
+      __rsClear(s);
       for (const p of s._pending.splice(0)) p.reject(e);
       s._closedD.reject(e);
     }
@@ -2112,7 +2154,6 @@ if (typeof globalThis.TransformStream === 'undefined') {
     releaseLock() { if (this._s) { this._s._reader = null; this._s = null; } }
   }
 
-  const __rsHwm = (strategy) => (strategy && typeof strategy.highWaterMark === 'number' ? strategy.highWaterMark : 1);
   const __rsRunStart = (stream) => {
     if (typeof stream._src.start !== 'function') return;
     try { stream._startP = stream._src.start(stream._ctrl); } catch (e) { stream._ctrl.error(e); }
@@ -2156,9 +2197,12 @@ if (typeof globalThis.TransformStream === 'undefined') {
 
   class ReadableStream {
     constructor(underlyingSource, strategy) {
+      const { highWaterMark, size } = __sStrategy(strategy);
       this._src = underlyingSource || {};
-      this._hwm = __rsHwm(strategy);
-      this._queue = [];
+      this._hwm = highWaterMark;
+      this._sizeFn = size;
+      this._queue = [];       // { chunk, size }
+      this._qsize = 0;
       this._pending = [];
       this._closed = false;
       this._err = null;
@@ -2230,21 +2274,42 @@ if (typeof globalThis.TransformStream === 'undefined') {
     if (s._err || s._closedFlag) return;
     s._err = { e };
     s._closedD.reject(e);
+    if (!s._full) s._readyD = __sDefer(true);
     s._readyD.reject(e);
   };
+  // `ready` waits while the queue holds highWaterMark or more.
+  const __wsBackpressure = (s) => {
+    const full = !s._closedFlag && s._hwm - s._queued <= 0;
+    if (s._err || full === s._full) return;
+    s._full = full;
+    if (full) s._readyD = __sDefer(true);
+    else s._readyD.resolve(undefined);
+  };
+  const __wsWritten = (s, size) => { s._queued -= size; __wsBackpressure(s); };
   // Writes are serialized through a single promise chain so the sink sees them in order.
   const __wsWrite = (s, chunk) => {
     if (s._err) return Promise.reject(s._err.e);
     if (s._closedFlag) return Promise.reject(new TypeError('Cannot write to a closed stream'));
-    s._chain = s._chain.then(() => (typeof s._sink.write === 'function' ? s._sink.write(chunk, s._ctrl) : undefined));
+    let size;
+    try { size = __sMeasure(s._sizeFn, chunk); } catch (e) { __wsError(s, e); return Promise.reject(e); }
+    s._queued += size;
+    __wsBackpressure(s);
+    s._chain = s._chain.then(() => {
+      // The stream failed while the chunk waited, for example by the size() of a later chunk.
+      if (s._err) throw s._err.e;
+      return typeof s._sink.write === 'function' ? s._sink.write(chunk, s._ctrl) : undefined;
+    });
     const p = s._chain;
     p.catch((e) => __wsError(s, e));
-    return __sQuiet(p.then(() => undefined));
+    const written = __sQuiet(p.then(() => undefined));
+    p.then(() => __wsWritten(s, size), () => __wsWritten(s, size));
+    return written;
   };
   const __wsClose = (s) => {
     if (s._err) return Promise.reject(s._err.e);
     if (s._closedFlag) return Promise.reject(new TypeError('Cannot close an already-closed stream'));
     s._closedFlag = true;
+    __wsBackpressure(s);
     const p = s._chain.then(() => (typeof s._sink.close === 'function' ? s._sink.close(s._ctrl) : undefined));
     s._chain = p;
     p.then(() => { s._finished = true; s._closedD.resolve(undefined); }, (e) => { s._err = { e }; s._closedD.reject(e); });
@@ -2276,7 +2341,7 @@ if (typeof globalThis.TransformStream === 'undefined') {
     }
     get closed() { return this._s ? this._s._closedD.promise : Promise.resolve(undefined); }
     get ready() { return this._s ? this._s._readyD.promise : Promise.resolve(undefined); }
-    get desiredSize() { const s = this._s; if (!s || s._err) return null; return s._closedFlag ? 0 : s._hwm; }
+    get desiredSize() { const s = this._s; if (!s || s._err) return null; return s._closedFlag ? 0 : s._hwm - s._queued; }
     write(chunk) { return this._s ? __wsWrite(this._s, chunk) : Promise.reject(new TypeError('Cannot write with a released writer')); }
     close() { return this._s ? __wsClose(this._s) : Promise.reject(new TypeError('Cannot close with a released writer')); }
     abort(reason) { return this._s ? __wsAbort(this._s, reason) : Promise.reject(new TypeError('Cannot abort with a released writer')); }
@@ -2285,14 +2350,19 @@ if (typeof globalThis.TransformStream === 'undefined') {
 
   class WritableStream {
     constructor(underlyingSink, strategy) {
+      const { highWaterMark, size } = __sStrategy(strategy);
       this._sink = underlyingSink || {};
-      this._hwm = strategy && typeof strategy.highWaterMark === 'number' ? strategy.highWaterMark : 1;
+      this._hwm = highWaterMark;
+      this._sizeFn = size;
+      this._queued = 0;       // the size of the chunks that are not written yet
+      this._full = false;
       this._writer = null;
       this._err = null;
       this._closedFlag = false;
       this._closedD = __sDefer(true);
       this._readyD = __sDefer(true);
       this._readyD.resolve(undefined);
+      __wsBackpressure(this);
       this._ctrl = new WritableStreamDefaultController(this);
       this._chain = Promise.resolve();
       if (typeof this._sink.start === 'function') {
@@ -2333,11 +2403,10 @@ if (typeof globalThis.TransformStream === 'undefined') {
   // A transform or flush that throws (or rejects) errors both sides of the stream, as the spec says.
   // After a stop, a chunk or close() already queued rejects without running transform or flush.
   const __tsRun = async (ctrl, step) => {
-    if (ctrl._stopped) throw ctrl._stopped.e;
+    const failed = ctrl._stopped || ctrl._ts.writable._err;
+    if (failed) throw failed.e;
     try { await step(); } catch (e) { ctrl.error(e); throw e; }
   };
-  // Without a strategy the readable side holds nothing that is not asked for.
-  const __tsReadableStrategy = (strategy) => ({ size: strategy?.size, highWaterMark: strategy?.highWaterMark ?? 0 });
   const __tsTransformer = (t, ctrl) => ({
     transform: (chunk) => (typeof t.transform === 'function' ? t.transform(chunk, ctrl) : ctrl.enqueue(chunk)),
     flush: () => (typeof t.flush === 'function' ? t.flush(ctrl) : undefined),
@@ -2345,10 +2414,12 @@ if (typeof globalThis.TransformStream === 'undefined') {
   class TransformStream {
     constructor(transformer, writableStrategy, readableStrategy) {
       const t = transformer || {};
+      writableStrategy = __sStrategy(writableStrategy, 'writableStrategy');
+      readableStrategy = __sStrategy(readableStrategy, 'readableStrategy', 0);
       const ctrl = new TransformStreamDefaultController(this);
       const { transform, flush } = __tsTransformer(t, ctrl);
       // A cancel errors the writable side, so that a pipe into it cancels its source.
-      this.readable = new ReadableStream({ cancel: (reason) => { __tsStop(ctrl, reason); } }, __tsReadableStrategy(readableStrategy));
+      this.readable = new ReadableStream({ cancel: (reason) => { __tsStop(ctrl, reason); } }, readableStrategy);
       this.readable._wanted = () => ctrl._wake();
       this.writable = new WritableStream({
         write: async (chunk) => { await __tsRoom(ctrl); return __tsRun(ctrl, () => transform(chunk)); },
@@ -4597,6 +4668,7 @@ const __worker_threads = {
   isMarkedAsUntransferable: (o) => o !== null && (typeof o === 'object' || typeof o === 'function') && __untransferable.has(o),
 };
 /* __TT_NODE_TEXT_CODEC_STREAMS__ */
+/* __TT_NODE_QUEUING_STRATEGIES__ */
 /* __TT_NODE_CONSUMERS__ */
 /* __TT_NODE_CONSOLE_TABLE__ */
 /* __TT_NODE_CONSOLE__ */
