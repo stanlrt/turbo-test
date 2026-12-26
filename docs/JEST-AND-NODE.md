@@ -152,6 +152,12 @@ drain buffered bytes. Readable controls cover Jest/Vitest in Node and DOM profil
 loopback HTTP controls run in the Node profile.
 
 `Buffer.readUInt32BE` respects view and offset bounds.
+
+`node:stream/web` (and `stream/web`) has the web stream classes of the runner, which are the same
+objects as the globals: `ReadableStream`, `WritableStream`, `TransformStream` and their default
+readers, writers and controllers. It has no BYOB classes, queuing strategies, text codec streams or
+compression streams as long as the runner has none.
+
 Zlib buffer helpers and streams exchange real compressed bytes with Node. Unsupported
 dictionary/tuning options report explicit errors; see `src/node_zlib.js` for accepted
 options and `tests/data/buffer-085/brotli-streams.cjs` for stream controls.

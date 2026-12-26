@@ -4520,6 +4520,12 @@ const __worker_threads = {
   isMarkedAsUntransferable: (o) => o !== null && (typeof o === 'object' || typeof o === 'function') && __untransferable.has(o),
 };
 /* __TT_NODE_CONSUMERS__ */
+// node:stream/web (Node 16.5, stable 21): the web stream classes are the same objects as the globals.
+// Of Node's names, the module has those that this runtime has.
+const __streamWeb = {};
+for (const name of ['ReadableStream', 'ReadableStreamDefaultReader', 'ReadableStreamBYOBReader', 'ReadableStreamBYOBRequest', 'ReadableByteStreamController', 'ReadableStreamDefaultController', 'TransformStream', 'TransformStreamDefaultController', 'WritableStream', 'WritableStreamDefaultWriter', 'WritableStreamDefaultController', 'ByteLengthQueuingStrategy', 'CountQueuingStrategy', 'TextEncoderStream', 'TextDecoderStream', 'CompressionStream', 'DecompressionStream']) {
+  if (typeof globalThis[name] === 'function') __streamWeb[name] = globalThis[name];
+}
 /* __TT_NODE_CONSOLE_TABLE__ */
 /* __TT_NODE_CONSOLE__ */
 globalThis.__nodeBuiltins = {
@@ -4544,6 +4550,8 @@ globalThis.__nodeBuiltins = {
   'node:stream': __stream,
   'stream/consumers': __streamConsumers,
   'node:stream/consumers': __streamConsumers,
+  'stream/web': __streamWeb,
+  'node:stream/web': __streamWeb,
   console: __nodeConsole,
   'node:console': __nodeConsole,
   'stream/promises': __streamPromises,
