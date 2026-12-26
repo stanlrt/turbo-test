@@ -670,21 +670,48 @@ export default () => ({{}})\n"
     }
 }
 
-/// The hook of a plugin runs in the one process that has the module: the first one does not see its error.
+/// A plugin can take a port or a folder when it first needs it, once in each process. What it takes for
+/// each file fails in Vitest too.
 #[test]
-fn a_taken_folder_in_a_plugin_hook_fails_a_run_with_many_files() {
+fn a_plugin_hook_that_takes_the_same_folder_again_fails_a_run_with_many_files() {
     for make in ["mkdirSync('made')", "promises.mkdir('made')"] {
-        let config = format!(
-            "import {{ mkdirSync, promises }} from 'node:fs'
-let isFirst = true
-try {{ mkdirSync('made') }} catch {{ isFirst = false }}
+        for (limit, code) in [("1", 0), ("Infinity", 1)] {
+            let config = format!(
+                "import {{ mkdirSync, promises }} from 'node:fs'
+let left = {limit}
+try {{ mkdirSync('made'); left = 0 }} catch {{}}
 const plugin = {{
   name: 'makes-a-folder',
-  transform(_, id) {{ if (!isFirst && /f\\d+.test/.test(id)) setTimeout(() => {make}, 1) }},
+  transform(_, id) {{ if (/f\\d+.test/.test(id) && left-- > 0) setTimeout(() => {make}, 1) }},
 }}
 export default () => ({{ plugins: [plugin] }})\n"
+            );
+            let run = run_with_many_files(&config);
+            assert_eq!(run.code, Some(code), "{limit} {make}: {}", run.all());
+        }
+    }
+}
+
+/// The handler of a config takes what fails beside it, not that the config itself cannot be loaded.
+#[test]
+fn a_config_that_fails_ends_the_run_also_when_it_has_a_handler() {
+    let plugin = "export default () => ({ plugins: [{ name: 'p', config() { throw new Error('no config') } }] })";
+    for failure in ["throw new Error('no config')", plugin] {
+        // (a run that hangs ends too, without the message)
+        let config = format!(
+            "process.on('uncaughtException', () => {{}})
+setTimeout(() => process.exit(0), 10000).unref()
+{failure}\n"
         );
-        let run = run_with_many_files(&config);
-        assert_eq!(run.code, Some(1), "{make}: {}", run.all());
+        for env in [
+            &[][..],
+            &[("TURBO_VITE_HOST", "1")],
+            &[("TURBO_VITE_MODULES", "1")],
+        ] {
+            let p = project("fails", &config, &[("a.test.ts", WAITS)]);
+            let run = run(&p, &[], env);
+            assert_eq!(run.code, Some(1), "{failure} {env:?}: {}", run.all());
+            assert!(run.all().contains("no config"), "{env:?}: {}", run.all());
+        }
     }
 }

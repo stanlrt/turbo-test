@@ -1,7 +1,6 @@
 // `globalSetup` in the process that holds Vitest, where Vitest runs it: once for each project that
 // has files to run, and for the root project. The runner asks for it when it knows the files, and for
 // the teardowns when the tests are over.
-import { AsyncLocalStorage } from "node:async_hooks";
 import { serialize } from "node:v8";
 
 // The files of each project: { file, setup, teardown }.
@@ -57,9 +56,9 @@ export async function endGlobalSetup(requests) {
 
 // What the config or a setup left running can fail while the tests run: they go on, and the run fails.
 // Every process that transforms modules runs the config too, so there a port or a lock file of the
-// first process is taken: that is shown, and does not count. What a request of the runner started runs
-// in one process only, so there it counts.
-export const duringRequest = new AsyncLocalStorage();
+// first process is taken: that is shown, and does not count. A process takes each of them once: what
+// fails a second time would fail in a single process too.
+const takenBefore = new Set();
 const rejectionListeners = [];
 export function watchErrors(isFirst) {
   // (first, to see also a handler that removes itself)
@@ -70,7 +69,12 @@ export function watchErrors(isFirst) {
   process.removeAllListeners("unhandledRejection").on("unhandledRejection", rejectionOfALaterProcess);
 }
 const TAKEN = ["EADDRINUSE", "EEXIST"];
-const isOfTheFirst = (error) => !duringRequest.getStore() && [error?.code, error?.cause?.code].some((code) => TAKEN.includes(code));
+function isOfTheFirst(error) {
+  const cause = [error, error?.cause].find((one) => TAKEN.includes(one?.code));
+  if (!cause) return false;
+  const name = [cause.code, cause.path, cause.dest, cause.address, cause.port].join();
+  return !takenBefore.has(name) && Boolean(takenBefore.add(name));
+}
 const show = (error) => console.error("Unhandled Error", error);
 function report(error) {
   uncaught = true;
@@ -85,9 +89,8 @@ function exceptionOfALaterProcess(error) {
   if (isOfTheFirst(error)) show(error);
   else reportException(error);
 }
-// (Bun does not tell in which request a promise was rejected)
 function rejectionOfALaterProcess(error, promise) {
-  if (!process.versions.bun && isOfTheFirst(error)) return show(error);
+  if (isOfTheFirst(error)) return show(error);
   for (const listener of rejectionListeners) listener.call(process, error, promise);
 }
 

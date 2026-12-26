@@ -10,7 +10,7 @@ import { Socket } from "node:net";
 import { pathToFileURL } from "node:url";
 import { dirname, resolve } from "node:path";
 import { cacheKeyListener, clearModuleCache, hasOwnPlugins } from "./vite-module-cache.mjs";
-import { duringRequest, endGlobalSetup, globalHandlers, hasGlobalSetup, isTakenByConfig, provided, watchErrors } from "./vite-global-setup.mjs";
+import { endGlobalSetup, globalHandlers, hasGlobalSetup, isTakenByConfig, provided, watchErrors } from "./vite-global-setup.mjs";
 import { missingApi, moduleFetcher, transformMap, withoutStub } from "./vite-module-fetch.mjs";
 
 const [folder, ...rest] = process.argv.slice(2);
@@ -43,12 +43,16 @@ function tell(reply) {
   }
 }
 // The runner decides what a failure means, and shows it.
-const tellFailure = (error) => {
-  if (isTakenByConfig()) return;
-  tell({ failed: String(error?.message ?? error) });
+const tellsFailure = rest.includes("--tell-failure");
+const fail = (error) => {
+  if (tellsFailure) tell({ failed: String(error?.message ?? error) });
+  else console.error(error);
   process.exit(1);
 };
-if (rest.includes("--tell-failure")) process.on("uncaughtException", tellFailure);
+const tellFailure = (error) => {
+  if (!isTakenByConfig()) fail(error);
+};
+if (tellsFailure) process.on("uncaughtException", tellFailure);
 // The runner can be killed while the config does not come to an end. Afterwards the requests end, and one
 // that does not end then has the time of a teardown.
 let isResolved = false;
@@ -275,7 +279,7 @@ const given = {
   run: true,
   reporters: [],
 };
-const vitest = await vitestNode.createVitest("test", given, { plugins: serve ? [cacheKeyListener, globalsListener] : [globalsListener], server: { watch: null } });
+const vitest = await vitestNode.createVitest("test", given, { plugins: serve ? [cacheKeyListener, globalsListener] : [globalsListener], server: { watch: null } }).catch(fail); // (no handler of the config takes this)
 // The runner measures coverage, not Vitest.
 const coverageEnabled = Boolean(vitest.config?.coverage?.enabled);
 if (coverageEnabled) vitest.config.coverage.enabled = false;
@@ -300,6 +304,7 @@ if (!serve && !vitest.globTestSpecifications) {
   }
 }
 const unsupported = serve ? missingApi(vitest.projects, versions) : undefined;
+let failure;
 try {
   if (unsupported) {
     tell({ unsupported });
@@ -335,12 +340,15 @@ try {
     if (serve) await serveTransforms(vitest);
     if (hold) await answer(globalHandlers(vitest, requests));
   }
+} catch (error) {
+  failure = { error };
 } finally {
   // as Vitest: after the tests, and what closes itself not for longer than teardownTimeout
   const limit = vitest.config?.teardownTimeout ?? 10000;
   await endGlobalSetup(requests);
   await Promise.race([vitest.close(), new Promise((done) => setTimeout(done, limit).unref())]);
 }
+if (failure) fail(failure.error);
 // A folder that cannot be written is no fault of this program: its caller says so in one line.
 async function clearCaches() {
   try {
@@ -472,7 +480,7 @@ async function answer(handlers, took = () => {}) {
       const message = JSON.parse(line);
       const handler = handlers[message.op];
       if (!handler) throw new Error(`unknown op ${message.op}`);
-      reply = await duringRequest.run(true, () => handler(message));
+      reply = await handler(message);
     } catch (error) {
       reply = { error: { name: error?.name, message: String(error?.message ?? error), stack: error?.stack, code: error?.code, frame: error?.frame } };
     }
