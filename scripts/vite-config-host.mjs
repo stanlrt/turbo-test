@@ -10,7 +10,7 @@ import { Socket } from "node:net";
 import { pathToFileURL } from "node:url";
 import { dirname, resolve } from "node:path";
 import { cacheKeyListener, clearModuleCache, hasOwnPlugins } from "./vite-module-cache.mjs";
-import { endGlobalSetup, globalHandlers, hasGlobalSetup, provided, watchErrors } from "./vite-global-setup.mjs";
+import { duringRequest, endGlobalSetup, globalHandlers, hasGlobalSetup, isTakenByConfig, provided, watchErrors } from "./vite-global-setup.mjs";
 import { missingApi, moduleFetcher, transformMap, withoutStub } from "./vite-module-fetch.mjs";
 
 const [folder, ...rest] = process.argv.slice(2);
@@ -44,10 +44,11 @@ function tell(reply) {
 }
 // The runner decides what a failure means, and shows it.
 const tellFailure = (error) => {
+  if (isTakenByConfig()) return;
   tell({ failed: String(error?.message ?? error) });
   process.exit(1);
 };
-if (rest.includes("--tell-failure")) process.once("uncaughtException", tellFailure);
+if (rest.includes("--tell-failure")) process.on("uncaughtException", tellFailure);
 // The runner can be killed while the config does not come to an end. Afterwards the requests end, and one
 // that does not end then has the time of a teardown.
 let isResolved = false;
@@ -471,7 +472,7 @@ async function answer(handlers, took = () => {}) {
       const message = JSON.parse(line);
       const handler = handlers[message.op];
       if (!handler) throw new Error(`unknown op ${message.op}`);
-      reply = await handler(message);
+      reply = await duringRequest.run(true, () => handler(message));
     } catch (error) {
       reply = { error: { name: error?.name, message: String(error?.message ?? error), stack: error?.stack, code: error?.code, frame: error?.frame } };
     }

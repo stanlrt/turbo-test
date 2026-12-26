@@ -1,6 +1,7 @@
 // `globalSetup` in the process that holds Vitest, where Vitest runs it: once for each project that
 // has files to run, and for the root project. The runner asks for it when it knows the files, and for
 // the teardowns when the tests are over.
+import { AsyncLocalStorage } from "node:async_hooks";
 import { serialize } from "node:v8";
 
 // The files of each project: { file, setup, teardown }.
@@ -49,25 +50,45 @@ async function whileAlive(requests, work, otherwise) {
 // The process ends: the teardowns of a run that was cut off, and from here an error ends it.
 export async function endGlobalSetup(requests) {
   await whileAlive(requests, runGlobalTeardowns(), () => true);
-  process.off("uncaughtException", reportException).off("unhandledRejection", report);
+  process.off("uncaughtException", reportException).off("uncaughtException", exceptionOfALaterProcess);
+  process.off("unhandledRejection", report).off("unhandledRejection", rejectionOfALaterProcess);
+  for (const listener of rejectionListeners.splice(0).slice(0, -1)) process.on("unhandledRejection", listener);
 }
 
 // What the config or a setup left running can fail while the tests run: they go on, and the run fails.
 // Every process that transforms modules runs the config too, so there a port or a lock file of the
-// first process is taken: that is shown, and does not count.
-let isFirst = true;
-export function watchErrors(first) {
-  isFirst = first;
-  process.on("uncaughtException", reportException).on("unhandledRejection", report);
+// first process is taken: that is shown, and does not count. What a request of the runner started runs
+// in one process only, so there it counts.
+export const duringRequest = new AsyncLocalStorage();
+const rejectionListeners = [];
+export function watchErrors(isFirst) {
+  // (first, to see also a handler that removes itself)
+  process.prependListener("uncaughtException", isFirst ? reportException : exceptionOfALaterProcess);
+  if (isFirst) return process.on("unhandledRejection", report);
+  // (the handler of Vitest ends the process)
+  rejectionListeners.push(...process.rawListeners("unhandledRejection"), report);
+  process.removeAllListeners("unhandledRejection").on("unhandledRejection", rejectionOfALaterProcess);
 }
 const TAKEN = ["EADDRINUSE", "EEXIST"];
+const isOfTheFirst = (error) => !duringRequest.getStore() && [error?.code, error?.cause?.code].some((code) => TAKEN.includes(code));
+const show = (error) => console.error("Unhandled Error", error);
 function report(error) {
-  uncaught ||= isFirst || !TAKEN.includes(error?.code);
-  console.error("Unhandled Error", error);
+  uncaught = true;
+  show(error);
 }
 // An exception that a handler of the config takes is none, as in Vitest. A rejection is one all the same.
+export const isTakenByConfig = () => process.listenerCount("uncaughtException") > 1;
 function reportException(error) {
-  if (process.listenerCount("uncaughtException") === 1) report(error);
+  if (!isTakenByConfig()) report(error);
+}
+function exceptionOfALaterProcess(error) {
+  if (isOfTheFirst(error)) show(error);
+  else reportException(error);
+}
+// (Bun does not tell in which request a promise was rejected)
+function rejectionOfALaterProcess(error, promise) {
+  if (!process.versions.bun && isOfTheFirst(error)) return show(error);
+  for (const listener of rejectionListeners) listener.call(process, error, promise);
 }
 
 function changesSince(before) {
