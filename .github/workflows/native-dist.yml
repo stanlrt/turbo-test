@@ -20,7 +20,7 @@ on:
         default: ""
   push:
     tags:
-      - "jos-v*"
+      - "fork-v*"
 
 permissions: {}
 
@@ -185,7 +185,7 @@ jobs:
 
   release:
     needs: build
-    if: startsWith(github.ref, 'refs/tags/jos-v') || inputs.release_tag != ''
+    if: startsWith(github.ref, 'refs/tags/fork-v') || inputs.release_tag != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -215,9 +215,9 @@ jobs:
       - name: Create permanent GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ startsWith(github.ref, 'refs/tags/jos-v') && github.ref_name || inputs.release_tag }}
+          TAG: ${{ startsWith(github.ref, 'refs/tags/fork-v') && github.ref_name || inputs.release_tag }}
           SHA: ${{ github.sha }}
-          IS_TAG: ${{ startsWith(github.ref, 'refs/tags/jos-v') }}
+          IS_TAG: ${{ startsWith(github.ref, 'refs/tags/fork-v') }}
         run: |
           set -euo pipefail
           extra=()
