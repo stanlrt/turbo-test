@@ -28,7 +28,7 @@ pub const RUNTIME_ENV: &str = "TURBO_TEST_SETTINGS";
 const VITE_READS: &str = "Set TURBO_VITE_MODULES=1: Vite then runs the config";
 
 /// A file that does not parse stops the run when it names one of these.
-const STRICT: [&str; 3] = ["allowOnly", "testNamePattern", "repeats"];
+const STRICT: [&str; 4] = ["allowOnly", "testNamePattern", "repeats", "sequence"];
 
 /// Read the settings of the config `text` (the file at `path`), but not those that the command line
 /// has (`given`).
@@ -165,8 +165,16 @@ impl<'a> Reader<'_, 'a> {
         runtime: &mut serde_json::Map<String, serde_json::Value>,
     ) -> Result<(), String> {
         let number = |value| literal_json(value).filter(serde_json::Value::is_number);
-        let repeats = self.read("repeats", VITE_READS, number)?;
-        runtime.extend(repeats.map(|repeats| ("repeats".to_string(), repeats)));
+        let text = |value| string_value(value).map(serde_json::Value::from);
+        let settings = [
+            ("repeats", self.read("repeats", VITE_READS, number)?),
+            (
+                "sequenceHooks",
+                self.read("sequence.hooks", VITE_READS, text)?,
+            ),
+        ];
+        let set = settings.into_iter();
+        runtime.extend(set.filter_map(|(key, value)| Some((key.to_string(), value?))));
         Ok(())
     }
 

@@ -150,3 +150,16 @@ fn repeats_is_a_number_or_stops_the_run() {
     assert!(error.starts_with("cannot read test.repeats from the config: vitest.config.ts:1:"));
     assert!(error.ends_with("Set TURBO_VITE_MODULES=1: Vite then runs the config"));
 }
+
+#[test]
+fn a_setting_can_be_inside_another() {
+    let hooks = |options: &str| runtime(options)["sequenceHooks"].clone();
+    assert_eq!(hooks("sequence: { hooks: 'list' }"), "list");
+    assert_eq!(hooks("sequence: { ...{ hooks: 'list' } }"), "list");
+    assert_eq!(
+        hooks("sequence: { shuffle: false }, hooks: 'list'"),
+        serde_json::Value::Null
+    );
+    let error = test("sequence: { hooks: order() }").unwrap_err();
+    assert!(error.contains("cannot read test.sequence.hooks from the config"));
+}

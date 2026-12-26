@@ -171,11 +171,15 @@ impl<'s, 'a> Config<'s, 'a> {
         self.exported(program).and_then(|node| self.config(node))
     }
 
-    /// `test.<key>` of a config.
+    /// `test.<key>` of a config; `key` can be a path (`sequence.hooks`).
     pub fn setting(&self, config: Result<Node<'a>, Gap>, key: &str) -> Slot<'a> {
         self.steps.set(STEPS);
         match config {
-            Ok(config) => self.nested(self.property(config, "test"), key),
+            Ok(config) => {
+                let test = self.property(config, "test");
+                key.split('.')
+                    .fold(test, |slot, key| self.nested(slot, key))
+            }
             Err(gap) => Slot::gap(gap),
         }
     }
@@ -576,6 +580,10 @@ impl<'s, 'a> Config<'s, 'a> {
 
     /// Whether the file has a property or a variable `key`, or a string with that text.
     pub fn names(&self, key: &'static str) -> bool {
+        key.split('.').all(|key| self.names_part(key))
+    }
+
+    fn names_part(&self, key: &'static str) -> bool {
         let mut named = self.named.borrow_mut();
         *named.entry(key).or_insert_with(|| self.find_name(key))
     }

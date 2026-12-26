@@ -445,3 +445,60 @@ fn repeats_of_the_config_is_the_default_of_a_test() {
         assert_eq!(outcome(&p, mode, &[], &[]).1, expected, "{mode}");
     }
 }
+
+/// The test `t` has the name of the order in which its hooks ran.
+const HOOKS: &str =
+    "import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+const log = []
+let met
+const both = () => new Promise((open, no) => { met = open; setTimeout(no, 300, new Error('alone')) })
+beforeEach(() => { log.push('b1'); return () => log.push('c1') })
+beforeEach(() => { log.push('b2'); return () => log.push('c2') })
+afterEach(() => { log.push('a1') })
+afterEach(() => { log.push('a2') })
+it('first', () => {})
+describe('together', () => {
+  beforeEach(both)
+  beforeEach(() => met())
+  it('b', () => {})
+})
+const order = 'ORDER'
+it('order', () => expect(log.slice(0, 6).join()).toBe(order))
+";
+
+#[test]
+fn sequence_hooks_of_the_config_sets_the_order_of_the_hooks() {
+    // (`together` passes only if its hooks run at the same time)
+    for (hooks, order, together) in [
+        ("stack", "b1,b2,a2,a1,c2,c1", "failed"),
+        ("list", "b1,b2,a1,a2,c1,c2", "failed"),
+        ("parallel", "b1,b2,a1,a2,c1,c2", "passed"),
+    ] {
+        let config = format!("export default {{ test: {{ sequence: {{ hooks: '{hooks}' }} }} }}\n");
+        let test = HOOKS.replace("ORDER", order);
+        let p = project(&format!("hooks-{hooks}"), &config, &[("a.test.ts", &test)]);
+        let expected = format!("a.test.ts: first=passed, together b={together}, order=passed");
+        for mode in MODES {
+            let all = outcome(&p, mode, &[], &[]);
+            assert_eq!(all.1, [expected.as_str()], "{mode} {hooks}");
+        }
+    }
+}
+
+#[test]
+fn hooks_that_run_together_report_every_failure() {
+    let config = "export default { test: { sequence: { hooks: 'parallel' } } }\n";
+    let test = "import { beforeEach, it } from 'vitest'
+beforeEach(() => { throw new Error('one') })
+beforeEach(() => { throw new Error('two') })
+it('a', () => {})
+";
+    let p = project("hooks-fail", config, &[("a.test.ts", test)]);
+    for mode in MODES {
+        let run = run(&p, mode, &[], &[]);
+        let report = json_report(&run).to_string();
+        for message in ["Error: one", "Error: two"] {
+            assert!(report.contains(message), "{mode} {report}");
+        }
+    }
+}

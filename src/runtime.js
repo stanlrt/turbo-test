@@ -11404,20 +11404,26 @@ function __contextOf(t, chain) {
   __ctxAborts.set(context, abort);
   return context;
 }
-// onTestFinished (last registered first) / onTestFailed handlers: each gets the context and a
+// `sequence.hooks`: 'stack' (the last registered first, vitest's default), 'list' or 'parallel'
+const __hookOrder = () => __configSetting('sequenceHooks') ?? 'stack';
+const __stackOrder = (hooks, sequence) => (sequence === 'stack' ? hooks.slice().reverse() : hooks);
+// onTestFinished / onTestFailed handlers in the order `sequence`: each gets the context and a
 // throw fails the test; registering another inside one throws, as vitest's `callTestHooks`.
-async function __callTestHooks(t, hooks, fail) {
+async function __callTestHooks(t, hooks, fail, sequence) {
   const ctx = t.context;
   const keep = [ctx.onTestFailed, ctx.onTestFinished];
   ctx.onTestFailed = () => { throw new Error('Cannot call "onTestFailed" inside a test hook.'); };
   ctx.onTestFinished = () => { throw new Error('Cannot call "onTestFinished" inside a test hook.'); };
-  for (const h of hooks.slice().reverse()) {
+  const call = (h) => {
     // an internal handler (expect.poll's) is a bare function, without a timeout
     const fn = typeof h === 'function' ? h : h.fn;
     const arm = typeof h === 'function' ? undefined : __hookArm(h, ctx);
-    try {
-      await __vtLimit(() => { __loop.ticks++; return __vtSettle(() => fn(ctx), arm); });
-    } catch (e) { fail(e); }
+    return __vtLimit(() => { __loop.ticks++; return __vtSettle(() => fn(ctx), arm); });
+  };
+  if (sequence === 'parallel') {
+    try { await Promise.all(hooks.map(call)); } catch (e) { fail(e); }
+  } else for (const h of __stackOrder(hooks, sequence)) {
+    try { await call(h); } catch (e) { fail(e); }
   }
   [ctx.onTestFailed, ctx.onTestFinished] = keep;
 }
@@ -11557,10 +11563,19 @@ function __hookCleanup(r, h, ctx) {
   if (typeof r !== 'function' || globalThis.__ttJestProject) return undefined;
   return { fn: r, hook: h, ctx };
 }
-// callSuiteHook: a suite's hooks (afterEach / afterAll last registered first); beforeEach runs
+// callSuiteHook: a suite's hooks in the order of `sequence.hooks`; beforeEach runs
 // the enclosing suites' first, afterEach after. `chain[i]` is the suite. A throw stops them.
 function __vtOrderedHooks(hooks, name) {
-  return name === 'ae' || name === 'aa' ? hooks.slice().reverse() : hooks;
+  return name === 'ae' || name === 'aa' ? __stackOrder(hooks, __hookOrder()) : hooks;
+}
+// `sequence.hooks: 'parallel'`: all start at once, and every failure is reported
+const __HOOK_NAMES = { be: 'beforeEach', ae: 'afterEach', ba: 'beforeAll', aa: 'afterAll' };
+async function __vtHooksTogether(hooks, name, args) {
+  const results = await Promise.allSettled(hooks.map((h) => __vtRunHook(h, args, name)));
+  const errors = [...new Set(results.filter((r) => r.status === 'rejected').map((r) => r.reason))];
+  if (errors.length === 1) throw errors[0];
+  if (errors.length) throw new AggregateError(errors, `Multiple "${__HOOK_NAMES[name]}" hooks failed.`);
+  return results.map((r) => r.value);
 }
 // Jest runs teardown hooks in registration order and continues after each failure, including
 // enclosing suites. Keep this separate so Vitest's stack order and microtasks stay unchanged.
@@ -11579,17 +11594,21 @@ function __jestRunsAfterHooks(name) {
 async function __vtSuiteHook(chain, i, name, args, onError) {
   if (__jestRunsAfterHooks(name)) return __jestAfterHooks(chain, i, name, args, onError);
   const callbacks = [];
-  if (name === 'be' && i > 0) callbacks.push(...(await __vtSuiteHook(chain, i - 1, name, args)));
-  for (const h of __vtOrderedHooks(chain[i].hooks[name], name)) callbacks.push(await __vtRunHook(h, args, name));
-  if (name === 'ae' && i > 0) callbacks.push(...(await __vtSuiteHook(chain, i - 1, name, args)));
+  const hooks = chain[i].hooks[name];
+  const outer = i > 0 && name;
+  if (outer === 'be') callbacks.push(...(await __vtSuiteHook(chain, i - 1, name, args)));
+  if (__hookOrder() === 'parallel') callbacks.push(...(await __vtHooksTogether(hooks, name, args)));
+  else for (const h of __vtOrderedHooks(hooks, name)) callbacks.push(await __vtRunHook(h, args, name));
+  if (outer === 'ae') callbacks.push(...(await __vtSuiteHook(chain, i - 1, name, args)));
   return callbacks;
 }
-// callCleanupHooks: the functions beforeEach / beforeAll hooks returned, last first
+// callCleanupHooks: the functions beforeEach / beforeAll hooks returned
 async function __vtCleanups(cleanups, bump) {
-  for (const c of cleanups.slice().reverse()) {
-    if (!c) continue;
-    await __vtLimit(() => { if (bump) __loop.ticks++; return __vtSettle(c.fn, __hookArm(c.hook, c.ctx)); });
-  }
+  const sequence = __hookOrder();
+  const all = __stackOrder(cleanups, sequence).filter(Boolean);
+  const call = (c) => __vtLimit(() => { if (bump) __loop.ticks++; return __vtSettle(c.fn, __hookArm(c.hook, c.ctx)); });
+  if (sequence === 'parallel') await Promise.all(all.map(call));
+  else for (const c of all) await call(c);
 }
 
 // Whether a test of `suite` (or of a nested suite) will run: not skip / todo / filtered by -t /
@@ -11864,8 +11883,8 @@ function __v5AfterAttempt(t,task,run) {
   return __v5CallAfterAttempt(t,task,run);
 }
 async function __v5CallAfterAttempt(t,task,run) {
-  if (t.onFinished.length) await __callTestHooks(t, t.onFinished, run.failWith);
-  if (__attemptFailedHooks(t, task)) await __callTestHooks(t, t.onFailed, run.failWith);
+  if (t.onFinished.length) await __callTestHooks(t, t.onFinished, run.failWith, 'stack');
+  if (__attemptFailedHooks(t, task)) await __callTestHooks(t, t.onFailed, run.failWith, __hookOrder());
   if (__attemptHasUnhandled(run)) await __ttFinishUnhandledAttempt(run);
 }
 // it.fails: invert the outcome once its hooks ran (vitest flips the final state) — an
@@ -12215,8 +12234,7 @@ function __idleTasksUnderHook(st) {
   if (st.hookError) __ttActiveHookError = st.hookError;
   try { __idleTasks(st); } finally { __ttActiveHookError = prev; }
 }
-// afterAll hooks, then the functions its beforeAll hooks returned (last first: vitest's
-// `sequence.hooks: 'stack'`; a throwing beforeAll drops them all, turbo-test#101). A throwing
+// afterAll hooks, then the functions its beforeAll hooks returned (a throwing beforeAll drops them all, turbo-test#101). A throwing
 // hook stops the hooks after it. Inlined on purpose: wrapping either half in an async helper and
 // `await`-ing it adds a microtask tick per suite body (turbo-test#251 probes).
 async function __runSuiteBody(st) {
