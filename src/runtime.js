@@ -7177,10 +7177,23 @@ function __ttNodeNs(m) {
   return v;
 }
 const __ttIsNs = (m) => Object.prototype.toString.call(m) === '[object Module]';
-// __ttToESM: values returned unchanged (primitives, strict mocks, namespaces).
-const __ttToESMAsIs = (m) => !m || (typeof m !== 'object' && typeof m !== 'function') || __ttStrictMocks.has(m) || __ttIsNs(m);
+// __ttToESM: values returned unchanged (strict mocks, namespaces).
+const __ttToESMAsIs = (m) => __ttStrictMocks.has(m) || __ttIsNs(m);
+// Node's namespace of a `module.exports` that is no object, the same one for each import. A name it does
+// not have is read from the value (vitest's interop).
+const __ttPlainViews = new Map();
+function __ttPlainNs(m) {
+  const key = Object.is(m, -0) ? __ttPlainViews : m; // (a Map takes -0 for 0)
+  let view = __ttPlainViews.get(key);
+  if (view) return view;
+  const names = Object.freeze(Object.assign(__ttNamespaceBase(), { default: m, 'module.exports': m }));
+  view = __standIn(new Proxy(names, { get: (t, k) => (k in t || k === 'then' ? t[k] : m?.[k]) }));
+  __ttPlainViews.set(key, view);
+  return view;
+}
 // __ttToESM's bundler interop of a CommonJS-marked module (__esModule / '__esModule' in m).
-const __ttToESMBundler = (m) => ('default' in m || m.default !== undefined) ? m : __ttCjsView(m);
+// (jest's compilers add no default to it)
+const __ttToESMBundler = (m) => (globalThis.__ttJestProject || 'default' in m || m.default !== undefined ? m : __ttCjsView(m));
 // Last-resort: try to add `default` to m in place; fall back to a view when the module is frozen.
 function __ttToESMAddDefault(m) {
   try {
@@ -7223,6 +7236,9 @@ const __ttReexportsPlain = (m) => !globalThis.__ttJestProject && __ttIsEsmExport
 globalThis.__ttToESM = (m, cjs) => (cjs && __ttReexportsPlain(m) ? __ttReexportedThrough(m) : __ttInterop(m));
 const __ttInterop = (m) => {
   m = __ttJestMockInterop(m);
+  return __ttNotObject(m) ? __ttPlainNs(m) : __ttObjectInterop(m);
+};
+const __ttObjectInterop = (m) => {
   if (__ttToESMAsIs(m)) return m;
   if (m[__ttEsmMark]) return __ttEsmNs(m);
   if (m.__esModule || '__esModule' in m) return __ttToESMBundler(m);
@@ -7236,6 +7252,8 @@ const __ttInterop = (m) => {
 // with a `default` (a package's CommonJS with its own `default` and no `__esModule` read through
 // a view, its own `default` staying what CommonJS code reads).
 const __ttNotObject = (m) => m === null || (typeof m !== 'object' && typeof m !== 'function');
+// What the automock of a module is made from: under jest a plain value is mocked as itself.
+const __ttAutomocked = (m) => (globalThis.__ttJestProject && __ttNotObject(m) ? m : globalThis.__ttToESM(m));
 // __ttToESMDep's values taken as they are: primitives, strict mocks and namespaces
 const __ttDepAsIs = (m) => !m || __ttNotObject(m) || __ttStrictMocks.has(m) || __ttIsNs(m) || m[__ttEsmMark];
 // Under jest a `"type":"module"` package's `_interopRequireDefault` / `__importDefault`
@@ -7390,7 +7408,7 @@ function __ttAutomockOf(dir, spec, spy) {
   if (__ttAutomockGenerator !== __ttAutomockDefaultGen) {
     return [true, __ttAutomockApply(actual, __ttAutomockResolve(dir, String(spec)))];
   }
-  const exports = globalThis.__ttGenerateMock(globalThis.__ttToESM(actual), spy, __isBuiltinModule(String(spec)));
+  const exports = globalThis.__ttGenerateMock(__ttAutomocked(actual), spy, __isBuiltinModule(String(spec)));
   // its own names stay importable on the ESM graph (reading undefined, as vitest's)
   if (__ttExternalCjs.has(actual)) __ttMockNames.set(exports, Object.keys(actual));
   return [true, exports];
