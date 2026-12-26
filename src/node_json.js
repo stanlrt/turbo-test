@@ -1,5 +1,6 @@
 // Jest parses JSON inside its test realm; native CommonJS keeps its pristine parser.
 const __jsonIntrinsicParse = JSON.parse;
+const __jsonIntrinsicStringify = JSON.stringify;
 function __ttParseJSON(text) {
   return globalThis.__ttJestProject ? JSON.parse(text) : __jsonIntrinsicParse(text);
 }

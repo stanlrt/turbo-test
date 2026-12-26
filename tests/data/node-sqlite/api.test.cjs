@@ -405,3 +405,18 @@ test('a timeout that is no 32-bit integer is refused', () => {
   }
   for (const timeout of [2 ** 31 - 1, -(2 ** 31), -1]) new DatabaseSync(':memory:', { timeout }).close();
 });
+
+test('it uses its own JSON and Buffer', () => {
+  const db = new DatabaseSync(':memory:');
+  const { parse, stringify } = JSON;
+  const { Buffer } = globalThis;
+  JSON.parse = () => 'mocked';
+  JSON.stringify = () => 'mocked';
+  globalThis.Buffer = undefined;
+  let row;
+  try { row = db.prepare('SELECT ? AS a, ? AS b').get('text', new Uint8Array([1, 2, 3]).subarray(1)); } finally {
+    Object.assign(JSON, { parse, stringify });
+    globalThis.Buffer = Buffer;
+  }
+  assert.deepEqual({ ...row }, { a: 'text', b: new Uint8Array([2, 3]) });
+});

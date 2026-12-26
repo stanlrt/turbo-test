@@ -31,7 +31,7 @@ const __sqlite = (() => {
   // Throws what a function that SQLite called has thrown, as the same object.
   const nativeCall = (request, ...values) => nativeText(__nativeJson(request), ...values);
   function nativeText(request, ...values) {
-    const reply = JSON.parse(globalThis.__ttSqlite(request, ...values));
+    const reply = __jsonIntrinsicParse(globalThis.__ttSqlite(request, ...values));
     if (reply.error) throw makeError(reply.error);
     return reply.ok;
   }
@@ -43,7 +43,7 @@ const __sqlite = (() => {
 
   // ---- JavaScript values to the engine's cells, and back ----
   function blobCell(buffer, offset, length) {
-    return { blob: globalThis.Buffer.from(buffer, offset, length).toString('base64') };
+    return { blob: __bufferBase64String(new Uint8Array(buffer, offset, length)) };
   }
   const isBuffer = (value) => value instanceof ArrayBuffer || value instanceof SharedArrayBuffer;
   function encodeObject(value) {
@@ -65,7 +65,7 @@ const __sqlite = (() => {
   const REVIVERS = {
     int: BigInt,
     real: Number,
-    blob: (base64) => Uint8Array.from(globalThis.Buffer.from(base64, 'base64')),
+    blob: (base64) => __bufferBase64Bytes(base64, base64.length),
   };
   function revive(cell) {
     if (cell === null || typeof cell !== 'object') return cell;
@@ -172,7 +172,7 @@ const __sqlite = (() => {
   }
   const withoutNull = (text) => (typeof text === 'string' && !text.includes('\0') ? text : undefined);
   function pathText(path) {
-    if (isBytes(path)) return withoutNull(globalThis.Buffer.from(path.buffer, path.byteOffset, path.byteLength).toString());
+    if (isBytes(path)) return withoutNull(__utf8Decode(path));
     if (!isObject(path)) return withoutNull(path);
     const href = withoutNull(path.href);
     return href === undefined ? undefined : fileUrl(href);

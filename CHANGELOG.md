@@ -80,6 +80,7 @@ All notable changes to `@miaskiewicz/turbo-test`. Format based on
 
 ### Fixed
 
+- `node:sqlite` works while a test has replaced `JSON.parse`, `JSON.stringify` or `Buffer`.
 - A panic in a native function of the runtime is an error of the test that called it. It ended the whole run.
 - `node:sqlite`: a `timeout` that is no 32-bit integer is refused, as in Node. It ended the whole run.
 - The key functions of `node:crypto` check their arguments as Node does, in its order and with its codes. They read
