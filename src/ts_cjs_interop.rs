@@ -22,27 +22,48 @@ fn config(path: &Path) -> Option<Value> {
     #[cfg(test)]
     CONFIG_READS.with(|reads| reads.set(reads.get() + 1));
     let mut text = std::fs::read_to_string(path).ok()?;
+    if text.starts_with('\u{feff}') {
+        text.drain(..'\u{feff}'.len_utf8());
+    }
     json_strip_comments::strip(&mut text).ok()?;
     serde_json::from_str(&text).ok()
+}
+/// Note every file of the tsconfig `path` and its `extends`, with the places that were tried first.
+pub(crate) fn capture_config_chain(path: &Path, seen: &mut HashSet<PathBuf>) {
+    if !seen.insert(path.to_path_buf()) {
+        return;
+    }
+    let Some(value) = config(path) else {
+        crate::run_history::capture_unknown_config(path);
+        return;
+    };
+    crate::run_history::capture_resolution_input(path);
+    for spec in parent_specs(&value) {
+        if let Some(parent) = parent_path(path, spec) {
+            capture_config_chain(&parent, seen);
+        }
+    }
 }
 fn parent_path(path: &Path, spec: &str) -> Option<PathBuf> {
     if spec.starts_with('.') {
         let parent = path.parent()?.join(spec);
+        crate::run_history::capture_resolution_candidate(&parent);
         return Some(if parent.is_file() {
             parent
         } else {
             PathBuf::from(format!("{}.json", parent.to_string_lossy()))
         });
     }
-    oxc_resolver::Resolver::new(oxc_resolver::ResolveOptions {
+    let mut inputs = oxc_resolver::ResolveContext::default();
+    let resolved = oxc_resolver::Resolver::new(oxc_resolver::ResolveOptions {
         main_fields: vec!["tsconfig".into()],
         main_files: vec!["tsconfig".into()],
         extensions: vec![".json".into()],
         ..Default::default()
     })
-    .resolve(path.parent()?, spec)
-    .ok()
-    .map(|result| result.full_path())
+    .resolve_with_context(path.parent()?, spec, None, &mut inputs);
+    crate::run_history::capture_resolution(&inputs);
+    resolved.ok().map(|result| result.full_path())
 }
 fn parent_specs(value: &Value) -> Vec<&str> {
     match &value["extends"] {

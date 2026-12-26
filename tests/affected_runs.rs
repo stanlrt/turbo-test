@@ -136,6 +136,95 @@ fn computed_dynamic_import_is_recorded() {
     assert!(changed.all().contains("a.test.js"), "{}", changed.all());
 }
 
+/// Recording what a file depends on does not change what its imports mean.
+#[test]
+fn the_paths_of_a_tsconfig_apply_to_a_recorded_run() {
+    let p = Project::new("affected-paths");
+    p.file("package.json", "{}");
+    p.file(
+        "tsconfig.json",
+        r#"{ "extends": "./base.json", "compilerOptions": {} }"#,
+    );
+    p.file(
+        "base.json",
+        r#"{ "compilerOptions": { "paths": { "~/*": ["./src/*"], "shared/*": ["./src/*"] } } }"#,
+    );
+    p.file("node_modules/shared/one.js", "exports.one = 'the package';");
+    p.file("src/one.ts", "export const one = 1;");
+    p.file(
+        "a.test.ts",
+        "import { test, expect } from 'vitest'; import { one } from '~/one'; import { one as same } from 'shared/one';
+         test('a', () => expect([one, same]).toEqual([1, 1]));",
+    );
+    let first = run(&p);
+    assert_eq!(first.code, Some(0), "{}", first.all());
+    p.file("src/one.ts", "export const one = 2;");
+    let second = run(&p);
+    assert_eq!(second.code, Some(1), "{}", second.all());
+}
+
+/// The file with the `paths`, the other files, and the file that then changes.
+type Chain<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a str);
+
+/// Each of these holds the `paths` of the test: another target there is a reason to run it again.
+#[test]
+fn a_change_in_any_file_of_a_tsconfig_chain_runs_the_tests_again() {
+    let paths =
+        |to: &str| format!(r#"{{ "compilerOptions": {{ "paths": {{ "~/*": ["{to}/*"] }} }} }}"#);
+    let link = r#"{ "extends": "./base.json" }"#;
+    let package = r#"{ "extends": "kit" }"#;
+    let manifest = r#"{ "name": "kit", "tsconfig": "one.json" }"#;
+    let referenced = r#"{ "files": [], "references": [{ "path": "./part.json" }] }"#;
+    let marked = format!("\u{feff}{link}");
+    let cases: [Chain; 7] = [
+        ("tsconfig.json", &[], "tsconfig.json"),
+        // one that is nearer to the test
+        ("tsconfig.json", &[], "src/tsconfig.json"),
+        ("base.json", &[("tsconfig.json", &marked)], "base.json"),
+        ("base.json", &[("tsconfig.json", link)], "base.json"),
+        ("part.json", &[("tsconfig.json", referenced)], "part.json"),
+        (
+            "node_modules/kit/one.json",
+            &[
+                ("tsconfig.json", package),
+                ("node_modules/kit/package.json", manifest),
+            ],
+            "node_modules/kit/one.json",
+        ),
+        // a file that is found before the one that was there
+        (
+            "base.json",
+            &[("tsconfig.json", r#"{ "extends": "./base" }"#)],
+            "base",
+        ),
+    ];
+    for (holder, files, changed) in cases {
+        let p = Project::new("affected-chain");
+        p.file("package.json", "{}");
+        p.file(holder, &paths(&p.path("src").to_string_lossy()));
+        for (name, text) in files {
+            p.file(name, text);
+        }
+        p.file("src/one.ts", "export const one = 1;");
+        p.file("lib/one.ts", "export const one = 2;");
+        p.file(
+            "src/a.test.ts",
+            "import { test, expect } from 'vitest'; import { one } from '~/one'; test('a', () => expect(one).toBe(1));",
+        );
+        let first = run(&p);
+        assert_eq!(first.code, Some(0), "{holder}: {}", first.all());
+        let same = run(&p);
+        assert!(
+            same.all().contains("no changed test files"),
+            "{holder}: {}",
+            same.all()
+        );
+        p.file(changed, &paths(&p.path("lib").to_string_lossy()));
+        let second = run(&p);
+        assert_eq!(second.code, Some(1), "{changed}: {}", second.all());
+    }
+}
+
 #[test]
 fn partial_runs_do_not_establish_a_complete_baseline() {
     let p = Project::new("partial-run-history");
