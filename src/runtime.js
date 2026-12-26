@@ -5437,10 +5437,8 @@ function __snapNextKey(name) {
 function __snapFile() {
   const f = globalThis.__ttFile;
   if (!f) return null;
-  const slash = f.lastIndexOf('/');
-  const dir = slash >= 0 ? f.slice(0, slash) : '.';
-  const base = slash >= 0 ? f.slice(slash + 1) : f;
-  return { dir: `${dir}/__snapshots__`, path: `${dir}/__snapshots__/${base}.snap` };
+  const path = globalThis.__ttSnapshotPath;
+  return { testDir: globalThis.__dirnameOf(f), dir: globalThis.__dirnameOf(path), path };
 }
 // vitest's snapshot serializer (turbo-test#73): pretty-format with vitest's snapshotFormat
 // (printBasicPrototype false, escapeString false), printFunctionName false, escapeRegex true and
@@ -5977,8 +5975,7 @@ function makeExpect(actual, negated, message, promise, localExpect, owner) {
       return Promise.resolve().then(() => {
         const sf = __snapFile();
         if (!sf) throw new Error('toMatchFileSnapshot: no test file path available');
-        const testDir = sf.dir.replace(/\/__snapshots__$/, '');
-        const parts = __ttNormSegs(String(file).startsWith('/') ? String(file) : `${testDir}/${file}`);
+        const parts = __ttNormSegs(String(file).startsWith('/') ? String(file) : `${sf.testDir}/${file}`);
         const path = `/${parts.join('/')}`;
         const key = __snapNextKey(hint ? `${snapshotName} > ${hint}` : snapshotName);
         const body = typeof actual === 'string' ? actual : __serialize(actual);

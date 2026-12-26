@@ -16099,10 +16099,8 @@ fn capture_test_inputs(entry: &Path, setup_files: &[PathBuf]) {
             crate::run_history::capture(&dep);
         }
     }
-    if let (Some(dir), Some(name)) = (entry.parent(), entry.file_name()) {
-        let mut snapshot = name.to_os_string();
-        snapshot.push(".snap");
-        crate::run_history::capture(&dir.join("__snapshots__").join(snapshot));
+    if let Some(snapshot) = crate::resolved_config::snapshot_path(entry) {
+        crate::run_history::capture(&snapshot);
     }
 }
 
@@ -17743,16 +17741,17 @@ pub fn task_file_name(entry: &Path, root: &Path) -> String {
     }
 }
 
-/// Expose the test file's absolute path to the runtime so toMatchSnapshot() can locate the
-/// `__snapshots__/<basename>.snap` sibling (mirrors vitest's per-file snapshot resolution).
+/// Expose the paths of the test file and of its snapshots to the runtime.
 fn set_test_file_globals(scope: &mut v8::PinScope, entry_abs: &Path) {
     {
         let root = std::env::var_os("TURBO_ROOT")
             .map(PathBuf::from)
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_default();
+        let snapshot = crate::resolved_config::snapshot_path(entry_abs).unwrap_or_default();
         let js = format!(
-            "globalThis.__ttFile = {:?}; globalThis.__ttFileName = {}; globalThis.__ttMetaOfTestFile?.();",
+            "globalThis.__ttSnapshotPath = {}; globalThis.__ttFile = {:?}; globalThis.__ttFileName = {}; globalThis.__ttMetaOfTestFile?.();",
+            json_string(&snapshot.to_string_lossy()),
             entry_abs.to_string_lossy(),
             json_string(&task_file_name(entry_abs, &root))
         );

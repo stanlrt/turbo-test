@@ -214,6 +214,22 @@ pub fn project_for(file: &Path) -> Option<&'static Project> {
     }))
 }
 
+/// The file of the snapshots of the test file `file`: the one that the config's
+/// `resolveSnapshotPath` names, else the one in the folder `__snapshots__` beside it.
+pub fn snapshot_path(file: &Path) -> Option<PathBuf> {
+    let named = || {
+        let paths = &active()?.project_of(file)?.raw["snapshotPaths"];
+        let path = |file: &Path| paths[file.to_string_lossy().as_ref()].as_str();
+        path(file)
+            .or_else(|| path(&canonical(file)))
+            .map(PathBuf::from)
+    };
+    let mut name = file.file_name()?.to_os_string();
+    name.push(".snap");
+    let beside = file.parent()?.join("__snapshots__").join(name);
+    Some(named().unwrap_or(beside))
+}
+
 /// Vitest's environment rule: the first `@vitest-environment <name>` (or jest-) match anywhere
 /// in the file, else the project's. Unknown names are returned as is; [`check_environment`]
 /// rejects them.

@@ -553,3 +553,38 @@ fn a_shuffled_run_reports_its_seed_and_lists_the_tests_as_declared() {
         assert_eq!(outcome(&p, mode, &[], &[]).1, [names], "{mode}");
     }
 }
+
+#[test]
+fn resolve_snapshot_path_of_the_config_names_the_file_of_the_snapshots() {
+    let config = "export default { test: {
+  resolveSnapshotPath: (test, extension) => test.replace('a.test.ts', 'kept/a') + extension } }\n";
+    let test = "import { expect, it } from 'vitest'
+it('a', () => expect(1).toMatchSnapshot())
+it('b', async () => { await expect('text').toMatchFileSnapshot('b.txt') })
+";
+    let kept =
+        "// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html\n\nexports[`a 1`] = `2`;\n";
+    let files = [
+        ("a.test.ts", test),
+        ("b.txt", "text"),
+        ("kept/a.snap", kept),
+    ];
+    for mode in VITE_MODES {
+        let p = project("snapshot-path", config, &files);
+        let all = outcome(&p, mode, &[], &[]);
+        assert_eq!(
+            all,
+            (1, vec!["a.test.ts: a=failed, b=passed".into()]),
+            "{mode}"
+        );
+        assert_eq!(outcome(&p, mode, &["-u"], &[]).0, 0, "{mode}");
+        let updated = std::fs::read_to_string(p.dir.join("kept/a.snap")).unwrap();
+        assert_eq!(updated, kept.replace('2', "1"), "{mode}");
+        assert!(!p.dir.join("__snapshots__").exists(), "{mode}");
+    }
+    let p = project("snapshot-path-plain", config, &files);
+    let stopped = run(&p, "TURBO_PLAIN", &[], &[]);
+    let message = "cannot read test.resolveSnapshotPath from the config: vitest.config.ts:2:24 is code that this runner does not follow (it parses the config and does not run it). Set TURBO_VITE_MODULES=1: Vite then runs the config";
+    assert_eq!(stopped.code, Some(1), "{}", stopped.all());
+    assert!(stopped.all().contains(message), "{}", stopped.all());
+}

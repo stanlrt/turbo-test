@@ -113,10 +113,17 @@ function isGlobalsOff({ name, config }) {
   return (own.test?.globals ?? (own.extends === undefined || own.extends === true ? rootGlobals : undefined)) === false;
 }
 
-function serialiseProject(project, files) {
+// `resolveSnapshotPath` is a function of the root config: the runner gets the path of each file
+function snapshotPaths(files, worker) {
+  if (!vitest.config.snapshotOptions?.resolveSnapshotPath) return undefined;
+  return Object.fromEntries(files.map((file) => [file, resolve(vitest.snapshot.resolvePath(file, { config: worker }))]));
+}
+
+function serialiseProject(project, specs) {
   const test = project.config;
   const worker = project.serializedConfig ?? test;
   const vite = project.vite.config;
+  const files = specs.map((spec) => spec.moduleId ?? spec.filepath ?? spec[1] ?? spec);
   // Plugins add conditions per environment (`configEnvironment`), which the top-level options lack.
   const client = vite.environments?.client?.resolve ?? vite.resolve;
   const ssr = vite.environments?.ssr?.resolve ?? vite.ssr?.resolve;
@@ -180,7 +187,8 @@ function serialiseProject(project, files) {
     plugins: vite.plugins.map((plugin) => plugin.name),
     configFile: vite.configFile,
     ownPlugins: hasOwnPlugins(project),
-    files: files.map((spec) => spec.moduleId ?? spec.filepath ?? spec[1] ?? spec),
+    files,
+    snapshotPaths: snapshotPaths(files, worker),
   };
 }
 

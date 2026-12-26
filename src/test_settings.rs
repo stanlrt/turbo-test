@@ -28,7 +28,13 @@ pub const RUNTIME_ENV: &str = "TURBO_TEST_SETTINGS";
 const VITE_READS: &str = "Set TURBO_VITE_MODULES=1: Vite then runs the config";
 
 /// A file that does not parse stops the run when it names one of these.
-const STRICT: [&str; 4] = ["allowOnly", "testNamePattern", "repeats", "sequence"];
+const STRICT: [&str; 5] = [
+    "allowOnly",
+    "testNamePattern",
+    "repeats",
+    "sequence",
+    "resolveSnapshotPath",
+];
 
 /// Read the settings of the config `text` (the file at `path`), but not those that the command line
 /// has (`given`).
@@ -191,6 +197,7 @@ impl<'a> Reader<'_, 'a> {
         let repeats = self.read("repeats", VITE_READS, number)?;
         let hooks = self.read("sequence.hooks", VITE_READS, text)?;
         let shuffle = self.shuffle()?;
+        self.read("resolveSnapshotPath", VITE_READS, |_| None::<()>)?;
         let settings = [
             ("repeats", repeats),
             ("sequenceHooks", hooks),

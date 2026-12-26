@@ -187,12 +187,7 @@ fn map_alias(spec: &str, from: &str, to: &str) -> Option<String> {
 }
 
 fn snapshot_changed(file: &Path, changed: &HashSet<PathBuf>) -> bool {
-    let (Some(parent), Some(name)) = (file.parent(), file.file_name()) else {
-        return false;
-    };
-    let mut snapshot = name.to_os_string();
-    snapshot.push(".snap");
-    changed.contains(&parent.join("__snapshots__").join(snapshot))
+    crate::resolved_config::snapshot_path(file).is_some_and(|path| changed.contains(&path))
 }
 
 fn has_computed_import(source: &str) -> bool {
