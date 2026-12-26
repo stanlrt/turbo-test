@@ -60,6 +60,7 @@ fn host_folder() -> PathBuf {
 pub fn read_config(raw: &[String], cwd: &Path) {
     let args = canonical_argv(raw);
     let flags = Flags::of(&args, cwd);
+    crate::vite_host::RUN_ARGS.get_or_init(|| raw.to_vec());
     let is_named = std::env::var_os("TURBO_RESOLVED_CONFIG").is_some();
     if is_wanted() && !is_named {
         return always_ask(&args, &flags, cwd);

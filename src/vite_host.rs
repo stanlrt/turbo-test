@@ -143,12 +143,17 @@ fn failure(first: &str) -> Option<String> {
     Some(reply["failed"].as_str()?.to_string())
 }
 
+/// The command line of the run, which a config can read as `process.argv`.
+pub static RUN_ARGS: OnceLock<Vec<String>> = OnceLock::new();
+
 fn host_command(folder: &Path, given: Given, script: &Path, task: &str) -> Command {
     let mut command = Command::new(node());
     command
         .arg(script)
         .arg(folder)
         .arg(task)
+        .arg("--argv")
+        .arg(json!(RUN_ARGS.get()).to_string())
         .current_dir(folder);
     if let Some(config) = given.config {
         command.arg("--config").arg(config);

@@ -479,3 +479,17 @@ fn a_plugin_of_the_config_and_a_workspace_file_are_asked_about() {
     let place = "cannot read test.projects from the config, so tests or failures could be missed: vitest.workspace.ts";
     assert!(asked.all().contains(place), "{}", asked.all());
 }
+
+#[test]
+fn a_config_reads_the_command_line_of_vitest() {
+    let config = "const [, program, command, ...flags] = process.argv
+const include = program.endsWith('vitest.mjs') && command === 'run' && flags.includes('--no-coverage') ? ['a.*'] : ['b.*']
+export default { test: { include } }\n";
+    let tree = [("a.test.ts", PASSES), ("b.test.ts", PASSES)];
+    let p = project("argv", config, &tree);
+    for flags in [&["--no-coverage"][..], &["run", "--no-coverage"]] {
+        let args = [flags, &["--reporter", "json"]].concat();
+        let run = turbo_test(&p.dir, &args, &[]);
+        assert_eq!(files(&p, &run), ["a.test.ts"], "{flags:?}: {}", run.all());
+    }
+}

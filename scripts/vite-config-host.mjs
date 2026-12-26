@@ -26,6 +26,8 @@ const hold = rest.includes("--hold");
 // where the runner made them (`--pipes`): what the config, a setup or a process of theirs reads or
 // prints has nothing to do with them.
 const PROTOCOL = "\u0001jos ";
+const argvAt = rest.indexOf("--argv");
+const runArgs = (argvAt < 0 ? null : JSON.parse(rest.splice(argvAt, 2)[1])) ?? [];
 const pipesAt = rest.indexOf("--pipes");
 const [requestPipe, replyPipe] = pipesAt < 0 ? [] : rest.splice(pipesAt, 2)[1].split(",").map(Number);
 // (Bun stands in for Node under `bunx --bun`, and a Socket of its own never reads from a given descriptor)
@@ -51,6 +53,8 @@ const rootAt = rest.indexOf("--root");
 const find = (name) => require.resolve(name, { paths: [cwd, ...(rootAt < 0 ? [] : [rest[rootAt + 1]])] });
 const vitestFolder = dirname(find("vitest/node")).replaceAll("\\", "/");
 const vitestNode = await import(pathToFileURL(find("vitest/node")).href);
+// A config can read the command line, which is that of Vitest for it.
+process.argv = [process.argv[0], resolve(dirname(find("vitest/package.json")), "vitest.mjs"), "run", ...(runArgs[0] === "run" ? runArgs.slice(1) : runArgs)];
 
 // Remove the caches of transformed modules, Vitest's and turbo-test's, and run nothing.
 const clear = rest.includes("--clear");
