@@ -3927,6 +3927,10 @@ fn push_test_settings(
         env.push((crate::cli::NAME_ENV, source));
         env.push((crate::cli::NAME_FLAGS_ENV, flags));
     }
+    settings
+        .notes
+        .into_iter()
+        .for_each(|note| push_note(env, note));
     if !settings.runtime.is_empty() {
         let runtime = serde_json::Value::from(settings.runtime);
         env.push((crate::test_settings::RUNTIME_ENV, runtime.to_string()));

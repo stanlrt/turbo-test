@@ -608,6 +608,49 @@ fn env_of_the_config_is_in_process_env() {
 }
 
 #[test]
+fn a_variable_that_cannot_be_read_is_named_at_the_end() {
+    let config = "const token = () => 'secret'.slice(1)
+export default { test: { env: { ...process.env, NAME: 'x', COUNT: process.env.UNSET_COUNT ?? 2, TOKEN: [token()] } } }\n";
+    let p = project("env-unread", config, &[("a.test.ts", VARIABLES)]);
+    let run = run(&p, "TURBO_PLAIN", &[], &[]);
+    assert_eq!(run.code, Some(0), "{}", run.all());
+    let note = "cannot read from the config, so the tests run without it: test.env.TOKEN. Set TURBO_VITE_MODULES=1";
+    assert!(run.all().contains(note), "{}", run.all());
+}
+
+/// `dir` and `env` are options of `build` and `server`, and `test` has a part that is not followed.
+#[test]
+fn an_option_of_another_part_of_the_config_stops_nothing() {
+    let config = "const ci = () => !!process.env.CI
+const options = () => { if (ci()) return { retry: 2 }; return {} }
+export default {
+  build: { rollupOptions: { output: { dir: 'out' } } },
+  server: { env: { A: '1' }, repeats: 3 },
+  test: { ...(ci() ? { retry: 2 } : {}), ...options() },
+}\n";
+    let p = project("other-part", config, &[("a.test.ts", PASSES)]);
+    for mode in MODES {
+        let run = run(&p, mode, &[], &[]);
+        assert_eq!(run.code, Some(0), "{mode} {}", run.all());
+        assert!(!run.all().contains("cannot read"), "{mode} {}", run.all());
+    }
+}
+
+const PASSES: &str = "import { it } from 'vitest'\nit('a', () => {})\n";
+
+#[test]
+fn dir_may_be_made_from_the_path_of_the_config() {
+    let files = [("top.test.ts", PASSES), ("unit/one.test.ts", PASSES)];
+    let config = "import { resolve } from 'node:path'
+export default { test: { dir: resolve(__dirname, process.env.UNSET_DIR || 'unit') } }\n";
+    let p = project("dir-path", config, &files);
+    for mode in MODES {
+        let all = outcome(&p, mode, &[], &[]);
+        assert_eq!(all.1, ["one.test.ts: a=passed"], "{mode}");
+    }
+}
+
+#[test]
 fn dir_of_the_config_is_the_folder_with_the_tests() {
     let config = "export default { test: { dir: './unit', include: ['*.test.ts'] } }\n";
     let test = "import { it } from 'vitest'\nit('a', () => {})\n";

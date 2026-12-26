@@ -499,7 +499,7 @@ fn a_setting_the_file_does_not_name_is_no_reason_to_stop() {
     for source in [
         "import base from './base'\nexport default base",
         "import base from './base'\nexport default { ...base, test: { ...base.test } }",
-        "// tagsFilter: ['a'], strictTags: false\nexport default CI ? { x: 'tags' } : {}",
+        "// tagsFilter: ['a'], strictTags: false\nexport default make({ x: 'tags' })",
         "export default class {}",
         "const a = { ...b }, b = { ...a }\nexport default a",
     ] {
@@ -511,6 +511,9 @@ fn a_setting_the_file_does_not_name_is_no_reason_to_stop() {
             "{source}"
         );
     }
+    // a choice between two that have none
+    let source = "export default CI ? { x: 'tags' } : {}";
+    assert_eq!(known(source), TagsConfig::default());
     // the filter of the file itself, with whatever an imported config adds to it
     let source = "import x from './x'\nexport default mergeConfig(x, { test: { tags: [{ name: 'a' }], tagsFilter: ['a'], strictTags: false } })";
     let read = known(source);

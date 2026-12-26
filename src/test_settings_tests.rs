@@ -38,7 +38,6 @@ fn a_setting_that_cannot_be_read_stops_the_run_unless_the_flag_is_given() {
     let source = "export default { test: { allowOnly: check() } }";
     for unread in [
         source,
-        "export default { test: { allowOnly: {} } }",
         "export default { test: { allowOnly: true, ...(CI ? { allowOnly: false } : {}) } }",
         "export default (env) => { if (env) return { test: { allowOnly: false } }; return {} }",
     ] {
@@ -108,7 +107,9 @@ fn a_retry_is_a_count() {
         ("2", Some(2)),
         ("{ count: 3 }", Some(3)),
         ("0", Some(0)),
-        ("process.env.CI ? 2 : 0", None),
+        ("process.env.TT_SETTINGS_UNSET ? 2 : 0", Some(0)),
+        ("process.env.TT_SETTINGS_UNSET ?? 1", Some(1)),
+        ("Number(process.env.CI)", None),
         ("retries", None),
         ("undefined", None),
     ] {
@@ -130,6 +131,7 @@ fn only_an_explicit_false_turns_the_globals_off() {
         ("globals: undefined", false),
         ("globals: useGlobals()", false),
         ("coverage: { globals: false }", false),
+        ("globals: process.env.TT_SETTINGS_UNSET === '1'", true),
         ("", false),
     ] {
         let source = format!("export default {{ test: {{ {options} }} }}");
@@ -184,31 +186,80 @@ fn shuffle_is_a_boolean_or_an_object_and_a_seed_is_always_known() {
 }
 
 #[test]
-fn env_has_literal_values_or_stops_the_run() {
-    let read = runtime("env: { A: 'x', B: 2, C: true }");
-    assert_eq!(
-        read["env"],
-        serde_json::json!({ "A": "x", "B": 2.0, "C": true })
+fn env_has_the_values_that_are_known_and_names_the_others() {
+    let read = runtime(
+        "env: { ...process.env, A: 'x', B: 2, C: true, D: process.env.TT_SETTINGS_UNSET ?? 'd' }",
     );
-    for unread in [
-        "env: loadEnv('test', '.')",
-        "env: { A: process.env.A }",
-        "env: { A: {} }",
+    let known = serde_json::json!({ "A": "x", "B": 2.0, "C": true, "D": "d" });
+    assert_eq!(read["env"], known);
+    for (unread, named) in [
+        (
+            "loadEnv('test', '.')",
+            "without it: test.env (vitest.config.ts:1:",
+        ),
+        (
+            "{ A: token(), B: {} }",
+            "without it: test.env.A, test.env.B.",
+        ),
+        ("{ ...load(), B: 1 }", "without it: ...load()."),
     ] {
-        let error = test(unread).unwrap_err();
-        assert!(
-            error.contains("cannot read test.env from the config"),
-            "{unread}"
-        );
+        let read = test(&format!("env: {unread}")).unwrap();
+        assert!(read.notes[0].contains(named), "{:?}", read.notes);
     }
-    // code that is not followed counts only when the file has a property `env`
-    let hidden = |code: &str| {
-        settings(&format!(
-            "export default () => {{ if (a) {{ {code} }} return {{}} }}"
-        ))
-    };
-    assert_eq!(hidden("return process.env.A"), Ok(Settings::default()));
-    assert!(hidden("return { test: { env: {} } }").is_err());
+    assert_eq!(test("env: process.env").unwrap(), Settings::default());
+    let source = "import { env } from 'node:process'\nexport default { test: { env } }";
+    assert_eq!(settings(source), Ok(Settings::default()));
+}
+
+/// `test` has a part that is not followed, and the word is an option of something else.
+#[test]
+fn an_option_of_another_part_of_the_config_does_not_stop_the_run() {
+    let unknown = "...options()";
+    for source in [
+        format!("export default {{ build: {{ lib: {{ dir: 'x' }} }}, test: {{ {unknown} }} }}"),
+        format!("const srv = {{ env: {{ A: '1' }}, repeats: 3, tagsFilter: [] }}\nexport default {{ server: srv, test: {{ {unknown} }} }}"),
+        format!("const css = {{ repeats: 3, sequence: {{ hooks: 1 }} }}\nexport default {{ css: css.x, test: {{ {unknown} }} }}"),
+        format!("export default {{ plugins: [plugin({{ allowOnly: 1, testNamePattern: 'x' }})], test: {{ {unknown} }} }}"),
+        "export default ({ mode }) => { if (mode) return {}; return { build: { rollupOptions: { output: { dir: 'out', repeats: 1 } } }, test: { globals: true } } }".into(),
+        "export default { test: { ...(process.env.TT_SETTINGS_UNSET && { repeats: 2 }) } }".into(),
+        "export default { test: { ...(process.env.TT_SETTINGS_UNSET ? { repeats: 2 } : {}) } }".into(),
+        "const shared = { unit: {}, e2e: { repeats: 2 } }\nexport default { test: { ...pick(shared.unit) } }".into(),
+        "export default { test: { ...(on() ? { retry: 2 } : {}), ...(on() && { bail: 1 }) }, x: { dir: 1, repeats: 1 } }".into(),
+    ] {
+        assert_eq!(settings(&source), Ok(Settings::default()), "{source}");
+        let found = discovery(&source, Path::new("vitest.config.ts"));
+        assert_eq!(found, Ok(Discovery::default()), "{source}");
+    }
+}
+
+#[test]
+fn names_that_refer_to_each_other_have_an_end() {
+    let source =
+        "const a = { x: b, y: a.y }, b = { x: a, y: b.x }\nexport default { test: { ...pick(a, b) } }";
+    assert_eq!(
+        settings(&format!("{source} // repeats")),
+        Ok(Settings::default())
+    );
+}
+
+/// The same with the option in what the unknown part uses.
+#[test]
+fn an_option_in_the_part_that_is_not_followed_stops_the_run() {
+    for source in [
+        "export default { test: { ...pick({ repeats: 2 }) } }",
+        "const own = { repeats: 2 }\nexport default { test: { ...pick(own) } }",
+        "const pick = () => { if (on()) return { repeats: 2 }; return {} }\nexport default { test: { ...pick() } }",
+        "const shared = { unit: { repeats: 2 } }\nexport default { test: { ...pick(shared.unit) } }",
+        "const base = { test: { repeats: 2 } }\nexport default { test: { ...pick(base.test) } }",
+        "const config = { test: {} }\nconfig.test.repeats = 2\nexport default config",
+        "const test = {}\ntest.repeats = 2\nexport default { test }",
+        "const config = { test: {} }\nchange(config)\nfunction change(it) { it.test.repeats = 2 }\nexport default config",
+        "export default ({ mode }) => { if (mode) return {}; return { test: { repeats: 2 } } }",
+        "export default { test: { ...(on() ? { repeats: 2 } : {}) } }",
+    ] {
+        let error = settings(source).unwrap_err();
+        assert!(error.contains("cannot read test.repeats"), "{error}");
+    }
 }
 
 #[test]
@@ -227,6 +278,12 @@ fn the_folder_and_the_other_test_files_of_a_config() {
     assert_eq!(
         read("typecheck: { include: ['a'] }"),
         Ok(Discovery::default())
+    );
+    let dir = |value: &str| read(&format!("dir: {value}")).unwrap().dir;
+    assert_eq!(dir("undefined"), None);
+    assert_eq!(
+        dir("process.env.TT_SETTINGS_UNSET || 'unit'"),
+        Some("unit".into())
     );
     assert!(read("dir: folder()").is_err());
     assert!(read("includeSource: sources()").is_err());

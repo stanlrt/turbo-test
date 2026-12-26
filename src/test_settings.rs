@@ -2,12 +2,12 @@
 //! config's syntax tree, and one that cannot be read stops the run.
 
 use crate::config_export::{is_undefined, Config, Gap, Node, Slot};
-use crate::tags_config::{literal_json, string_value};
+use crate::config_value::{is_scalar, is_true};
 use oxc_allocator::Allocator;
-use oxc_ast::ast::{Expression, UnaryOperator};
+use oxc_ast::ast::{Expression, ObjectPropertyKind};
 use oxc_parser::Parser;
 use oxc_semantic::SemanticBuilder;
-use oxc_span::{GetSpan, SourceType};
+use oxc_span::{GetSpan, SourceType, Span};
 use std::path::Path;
 
 pub const RETRY_OPTIONS: &str = "this runner has no delay and no condition for test.retry, only a count. Pass --retry on the command line instead";
@@ -20,6 +20,8 @@ pub struct Settings {
     pub retry: Option<u64>,
     /// The settings that the runtime reads by these names.
     pub runtime: serde_json::Map<String, serde_json::Value>,
+    /// What the run says at its end.
+    pub notes: Vec<String>,
 }
 
 /// The environment variable with [`Settings::runtime`], as JSON.
@@ -128,7 +130,8 @@ pub fn coverage(
 pub fn globals_off(text: &str, path: &Path) -> bool {
     let is_off = |reader: &Reader| {
         let value = reader.value("globals");
-        matches!(value, Ok(Some(Expression::BooleanLiteral(it))) if !it.value)
+        let value = value.ok().flatten().and_then(|it| reader.config.known(it));
+        value == Some(Some(false.into()))
     };
     text.contains("globals") && with_reader(text, path, is_off).unwrap_or(false)
 }
@@ -170,27 +173,33 @@ impl<'a> Reader<'_, 'a> {
         }
         settings.retry = self.retry(given("retry"))?;
         self.add_runtime(&mut settings.runtime)?;
+        settings.notes.extend(self.add_env(&mut settings.runtime));
         Ok(settings)
     }
 
     fn discovery(&self) -> Result<Discovery, String> {
         let in_source = self.read("includeSource", VITE_READS, texts)?;
         Ok(Discovery {
-            dir: self.read("dir", VITE_READS, string_value)?,
+            dir: self.dir()?,
             in_source: in_source.unwrap_or_default(),
             type_tests: self.type_tests(),
         })
     }
 
+    fn dir(&self) -> Result<Option<String>, String> {
+        let dir = |value| self.config.known_path(value, self.path).map(Some);
+        let is_unset = |dir: &String| !dir.is_empty();
+        Ok(self.read_as("dir", VITE_READS, dir)?.filter(is_unset))
+    }
+
     fn coverage(&self, given: impl Fn(&str) -> bool) -> Result<Option<serde_json::Value>, String> {
         let way_out = "Pass --coverage or --no-coverage on the command line instead";
         let enabled = match given("--coverage") {
-            true => self
-                .value("coverage.enabled")
-                .ok()
-                .flatten()
-                .and_then(|it| truth(it, self.text)),
-            false => self.read("coverage.enabled", way_out, |value| truth(value, self.text))?,
+            true => {
+                let enabled = self.value("coverage.enabled").ok().flatten();
+                enabled.and_then(|it| self.truth(it))
+            }
+            false => self.read_as("coverage.enabled", way_out, |it| self.truth(it).map(Some))?,
         };
         if enabled != Some(true) {
             return Ok(None);
@@ -201,7 +210,7 @@ impl<'a> Reader<'_, 'a> {
                 true => Ok(None),
                 false => Err(error),
             };
-            let value = self.read(key, VITE_READS, literal_json).or_else(unread)?;
+            let value = self.read(key, VITE_READS, Some).or_else(unread)?;
             coverage.extend(value.map(|value| (option.to_string(), value)));
         }
         Ok(Some(coverage.into()))
@@ -209,10 +218,11 @@ impl<'a> Reader<'_, 'a> {
 
     fn type_tests(&self) -> Vec<String> {
         let enabled = self.value("typecheck.enabled").ok().flatten();
-        if enabled.is_none_or(|it| truth(it, self.text) == Some(false)) {
+        if enabled.is_none_or(|it| self.truth(it) == Some(false)) {
             return Vec::new();
         }
         let include = self.value("typecheck.include").ok().flatten();
+        let include = include.and_then(|it| self.config.known(it)).flatten();
         let include = include.and_then(texts);
         include.unwrap_or_else(|| vec![TYPE_TESTS.to_string()])
     }
@@ -234,24 +244,33 @@ impl<'a> Reader<'_, 'a> {
         Ok(last)
     }
 
-    /// A gap that can replace the values, when the file names the setting.
-    fn may_set(&self, slot: &Slot<'a>, key: &'static str) -> Option<Gap> {
+    /// A gap that can replace the values, when its code has the setting.
+    fn may_set(&self, slot: &Slot<'a>, key: &str) -> Option<Gap> {
         let decides = slot.values.is_empty() || slot.gap_is_last;
-        let is_common_word = key.contains('.') || matches!(key, "dir" | "env");
-        let named = || match is_common_word {
-            true => self.config.sets(key),
-            false => self.config.names(key),
-        };
-        slot.gap.filter(|gap| decides && !gap.imported && named())
+        slot.gap
+            .filter(|gap| decides && !gap.imported && self.config.sets(key, slot))
     }
 
-    /// The value of `test.<key>` as `known` reads it. One that it cannot read stops the run, with
-    /// the `way_out`.
+    /// The value of `test.<key>` as `known` reads it (`undefined` and `null` are none). One that it
+    /// cannot read stops the run, with the `way_out`.
     fn read<T>(
         &self,
         key: &'static str,
         way_out: &str,
-        known: impl FnOnce(&'a Expression<'a>) -> Option<T>,
+        known: impl FnOnce(serde_json::Value) -> Option<T>,
+    ) -> Result<Option<T>, String> {
+        self.read_as(key, way_out, |value| match self.config.known(value)? {
+            None | Some(serde_json::Value::Null) => Some(None),
+            Some(value) => known(value).map(Some),
+        })
+    }
+
+    /// The same for a setting that is not JSON.
+    fn read_as<T>(
+        &self,
+        key: &'static str,
+        way_out: &str,
+        known: impl FnOnce(&'a Expression<'a>) -> Option<Option<T>>,
     ) -> Result<Option<T>, String> {
         let unread = |gap: Gap| {
             let why = gap.why(self.text, self.path);
@@ -260,8 +279,11 @@ impl<'a> Reader<'_, 'a> {
         let Some(value) = self.value(key).map_err(unread)? else {
             return Ok(None);
         };
-        let known = known(value).map(Some);
-        known.ok_or_else(|| unread(Gap::unfollowed(Node::Value(value))))
+        known(value).ok_or_else(|| unread(Gap::unfollowed(Node::Value(value))))
+    }
+
+    fn truth(&self, value: &'a Expression<'a>) -> Option<bool> {
+        self.config.known(value).map(|value| is_true(&value))
     }
 
     /// Whether the config sets `test.<key>` to `undefined`: that replaces Vitest's default, unless
@@ -275,14 +297,21 @@ impl<'a> Reader<'_, 'a> {
 
     fn allow_only(&self) -> Result<Option<bool>, String> {
         let way_out = "Pass --allowOnly or --no-allowOnly on the command line instead";
-        let known = self.read("allowOnly", way_out, |value| truth(value, self.text))?;
+        let known = self.read_as("allowOnly", way_out, |it| self.truth(it).map(Some))?;
         let is_undefined = || self.is_undefined("allowOnly").then_some(false);
         Ok(known.or_else(is_undefined))
     }
 
     fn name_pattern(&self) -> Result<Option<(String, String)>, String> {
         let way_out = "Pass --testNamePattern on the command line instead";
-        let pattern = self.read("testNamePattern", way_out, pattern)?;
+        let pattern = |value| match pattern(value) {
+            Some(pattern) => Some(Some(pattern)),
+            None => match self.config.known(value)? {
+                None => Some(None),
+                Some(value) => Some(Some((value.as_str()?.to_string(), String::new()))),
+            },
+        };
+        let pattern = self.read_as("testNamePattern", way_out, pattern)?;
         Ok(pattern.filter(|(source, _)| !source.is_empty()))
     }
 
@@ -290,58 +319,101 @@ impl<'a> Reader<'_, 'a> {
         &self,
         runtime: &mut serde_json::Map<String, serde_json::Value>,
     ) -> Result<(), String> {
-        let number = |value| literal_json(value).filter(serde_json::Value::is_number);
-        let text = |value| string_value(value).map(serde_json::Value::from);
-        let repeats = self.read("repeats", VITE_READS, number)?;
+        let text = |value: serde_json::Value| value.is_string().then_some(value);
+        let repeats = self.read("repeats", VITE_READS, |it| it.as_f64())?;
         let hooks = self.read("sequence.hooks", VITE_READS, text)?;
-        let shuffle = self.shuffle()?;
-        let env = self.read("env", VITE_READS, variables)?;
+        let shuffle = self.read("sequence.shuffle", VITE_READS, shuffles)?;
+        let shuffle = shuffle.unwrap_or_default();
         self.read("resolveSnapshotPath", VITE_READS, |_| None::<()>)?;
         let settings = [
-            ("env", env),
-            ("repeats", repeats),
+            ("repeats", repeats.map(Into::into)),
             ("sequenceHooks", hooks),
-            ("sequenceSeed", shuffle.as_ref().map(|_| self.seed())),
-            ("sequenceShuffle", shuffle),
+            ("sequenceSeed", shuffle.then(|| self.seed())),
+            ("sequenceShuffle", shuffle.then_some(true.into())),
         ];
         let set = settings.into_iter();
         runtime.extend(set.filter_map(|(key, value)| Some((key.to_string(), value?))));
         Ok(())
     }
 
-    /// `true` when the tests of a file run in a random order.
-    fn shuffle(&self) -> Result<Option<serde_json::Value>, String> {
-        let shuffles = |value| {
-            let of_tests = || {
-                let shuffle = literal_json(value)?;
-                Some(
-                    shuffle
-                        .as_object()?
-                        .get("tests")
-                        .is_some_and(|it| it == true),
-                )
-            };
-            truth(value, self.text).or_else(of_tests)
-        };
-        let shuffle = self.read("sequence.shuffle", VITE_READS, shuffles)?;
-        Ok(shuffle.filter(|shuffle| *shuffle).map(Into::into))
+    /// Add the variables of `test.env`, and say which are not known.
+    fn add_env(&self, runtime: &mut serde_json::Map<String, serde_json::Value>) -> Option<String> {
+        // `import { env } from 'node:process'` is there without the config
+        let slot = self.config.setting(self.root, "env");
+        let is_environment =
+            |it: &Node<'a>| matches!(it, Node::Value(it) if self.config.is_environment(it));
+        if slot.values.last().is_some_and(is_environment) {
+            return None;
+        }
+        let mut unread = Vec::new();
+        let mut known = serde_json::Map::new();
+        match self.value("env") {
+            Ok(None) => return None,
+            Ok(Some(value)) => self.variables(value, &mut known, &mut unread),
+            Err(gap) => unread.push(format!("test.env ({})", gap.why(self.text, self.path))),
+        }
+        if !known.is_empty() {
+            runtime.insert("env".into(), known.into());
+        }
+        let unread = (!unread.is_empty()).then(|| unread.join(", "))?;
+        Some(format!("turbo-test: warning: cannot read from the config, so the tests run without it: {unread}. {VITE_READS}"))
     }
 
-    /// A seed that is not a literal is one like `Date.now()`: another one does as well.
+    fn variables(
+        &self,
+        env: &'a Expression<'a>,
+        known: &mut serde_json::Map<String, serde_json::Value>,
+        unread: &mut Vec<String>,
+    ) {
+        if self.config.is_environment(env) {
+            return;
+        }
+        let Expression::ObjectExpression(object) = env else {
+            let gap = Gap::unfollowed(Node::Value(env));
+            return unread.push(format!("test.env ({})", gap.why(self.text, self.path)));
+        };
+        for property in &object.properties {
+            match property {
+                ObjectPropertyKind::SpreadProperty(it) => {
+                    match self.config.settle(Node::Value(&it.argument)) {
+                        Ok(Node::Value(more @ Expression::ObjectExpression(_))) => {
+                            self.variables(more, known, unread);
+                        }
+                        Ok(Node::Value(more)) if self.config.is_environment(more) => {}
+                        _ => unread.push(format!("...{}", self.code(it.argument.span()))),
+                    }
+                }
+                ObjectPropertyKind::ObjectProperty(it) => {
+                    let name = it.key.static_name().map(|name| name.to_string());
+                    let value = self.config.known(&it.value).filter(|_| !it.method);
+                    match (name, value) {
+                        (Some(name), Some(value)) if is_scalar(&value) => {
+                            known.extend(value.map(|value| (name, value)));
+                        }
+                        (name, _) => unread
+                            .push(format!("test.env.{}", name.unwrap_or_else(|| "[…]".into()))),
+                    }
+                }
+            }
+        }
+    }
+
+    fn code(&self, at: Span) -> &'a str {
+        at.source_text(self.text)
+    }
+
+    /// A seed that is not known is one like `Date.now()`: another one does as well.
     fn seed(&self) -> serde_json::Value {
         let seed = self.value("sequence.seed").ok().flatten();
-        let known = seed.and_then(literal_json);
+        let known = seed.and_then(|it| self.config.known(it)).flatten();
         let known = known.filter(serde_json::Value::is_number);
         known.unwrap_or_else(seed_of_now)
     }
 
     /// A count that is not a literal is left out: without it a test fails that could pass.
     fn retry(&self, given: bool) -> Result<Option<u64>, String> {
-        let value = self.value("retry").ok().flatten();
-        let Some(value) = value.filter(|_| !given) else {
-            return Ok(None);
-        };
-        let Some(retry) = literal_json(value) else {
+        let value = self.value("retry").ok().flatten().filter(|_| !given);
+        let Some(retry) = value.and_then(|it| self.config.known(it)).flatten() else {
             return Ok(None);
         };
         let others = retry
@@ -364,62 +436,29 @@ pub fn pattern_error(source: &str) -> Option<String> {
     Some(format!("invalid testNamePattern `{source}`: {error}"))
 }
 
-/// The source and flags of a regular expression literal, or of a string that Vitest makes one of.
+/// The source and flags of a regular expression literal.
 fn pattern(value: &Expression) -> Option<(String, String)> {
-    if let Expression::RegExpLiteral(it) = value {
-        let source = it.regex.pattern.text.to_string();
-        // (one name after another is tested with it: `g` would go on from the last match)
-        return Some((source, it.regex.flags.to_string().replace('g', "")));
+    let Expression::RegExpLiteral(it) = value else {
+        return None;
+    };
+    let source = it.regex.pattern.text.to_string();
+    // (one name after another is tested with it: `g` would go on from the last match)
+    Some((source, it.regex.flags.to_string().replace('g', "")))
+}
+
+/// Whether the tests of a file run in a random order.
+fn shuffles(shuffle: serde_json::Value) -> Option<bool> {
+    match shuffle {
+        serde_json::Value::Object(it) => Some(it.get("tests").is_some_and(|it| it == true)),
+        serde_json::Value::Array(_) => None,
+        shuffle => Some(is_true(&Some(shuffle))),
     }
-    string_value(value).map(|source| (source, String::new()))
 }
 
-/// An object of literal values, as JSON.
-fn variables(value: &Expression) -> Option<serde_json::Value> {
-    let variables = literal_json(value)?;
-    let mut values = variables.as_object()?.values();
-    let is_flat = !values.any(|it| it.is_object() || it.is_array());
-    is_flat.then_some(variables)
-}
-
-/// The strings of a literal list.
-fn texts(value: &Expression) -> Option<Vec<String>> {
-    let list = literal_json(value)?;
+/// The strings of a list.
+fn texts(list: serde_json::Value) -> Option<Vec<String>> {
     let texts = list.as_array()?.iter();
     texts.map(|it| it.as_str().map(String::from)).collect()
-}
-
-/// The truth of a scalar literal, `undefined`, `process.env.NAME`, `!` before one of these, and
-/// `a ? b : c` of them.
-fn truth(value: &Expression, text: &str) -> Option<bool> {
-    match value.get_inner_expression() {
-        Expression::ConditionalExpression(it) => match truth(&it.test, text)? {
-            true => truth(&it.consequent, text),
-            false => truth(&it.alternate, text),
-        },
-        Expression::UnaryExpression(it) if it.operator == UnaryOperator::LogicalNot => {
-            truth(&it.argument, text).map(|truth| !truth)
-        }
-        Expression::StaticMemberExpression(it) => {
-            let object = it.object.span().source_text(text);
-            let value = std::env::var_os(it.property.name.as_str());
-            (object == "process.env").then(|| value.is_some_and(|value| !value.is_empty()))
-        }
-        other => literal_truth(other),
-    }
-}
-
-fn literal_truth(value: &Expression) -> Option<bool> {
-    if is_undefined(Node::Value(value)) {
-        return Some(false);
-    }
-    match literal_json(value)? {
-        serde_json::Value::Bool(it) => Some(it),
-        serde_json::Value::Null => Some(false),
-        serde_json::Value::Number(it) => Some(it.as_f64() != Some(0.0)),
-        serde_json::Value::String(it) => Some(!it.is_empty()),
-        _ => None,
-    }
 }
 
 #[cfg(test)]

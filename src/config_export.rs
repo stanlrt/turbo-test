@@ -3,18 +3,20 @@
 //! is never changed, `defineConfig` / `defineProject` / `mergeConfig` and functions whose only
 //! `return` is their last statement. Any other part is a `Gap`: what it can set is unknown.
 
+use crate::config_reach::Reach;
+use crate::config_value::is_scalar;
 use oxc_ast::ast::{
     Argument, ArrayExpressionElement, AssignmentExpression, BindingIdentifier, BindingPattern,
     CallExpression, ExportDefaultDeclarationKind, Expression, Function, FunctionBody,
-    IdentifierReference, ModuleExportName, ObjectExpression, ObjectPattern, ObjectProperty,
-    ObjectPropertyKind, PropertyKey, PropertyKind, ReturnStatement, Statement, UnaryOperator,
-    VariableDeclarator,
+    IdentifierReference, LogicalOperator, ModuleExportName, ObjectExpression, ObjectPattern,
+    ObjectProperty, ObjectPropertyKind, PropertyKey, PropertyKind, ReturnStatement, Statement,
+    UnaryOperator, VariableDeclarator,
 };
 use oxc_ast::{ast::Program, AstKind};
 use oxc_ast_visit::Visit;
 use oxc_semantic::{NodeId, ScopeFlags, Semantic, SymbolId};
 use oxc_span::{GetSpan, Span};
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
@@ -121,9 +123,9 @@ pub struct TestTags<'a> {
 pub struct Config<'s, 'a> {
     semantic: &'s Semantic<'a>,
     steps: Cell<usize>,
-    /// The answers of `is_changed` and `names`: the projects of a config ask the same.
+    /// The answers of `is_changed`: the projects of a config ask the same.
     changed: RefCell<HashMap<SymbolId, bool>>,
-    named: RefCell<HashMap<&'static str, bool>>,
+    reach: OnceCell<Reach>,
 }
 
 impl<'s, 'a> Config<'s, 'a> {
@@ -132,7 +134,7 @@ impl<'s, 'a> Config<'s, 'a> {
             semantic,
             steps: Cell::new(STEPS),
             changed: RefCell::default(),
-            named: RefCell::default(),
+            reach: OnceCell::new(),
         }
     }
 
@@ -149,7 +151,7 @@ impl<'s, 'a> Config<'s, 'a> {
 
     /// Projects may have settings of their own only where the file names `projects`.
     fn unknown_projects(&self, gap: Gap) -> TestTags<'a> {
-        if self.names("projects") {
+        if self.sets("projects", &Slot::default()) {
             return self.test_tags(Err(gap));
         }
         TestTags {
@@ -219,7 +221,29 @@ impl<'s, 'a> Config<'s, 'a> {
                 self.count_step(id.span)?;
                 self.settle(self.definition(id)?)
             }
+            Expression::ConditionalExpression(_) | Expression::LogicalExpression(_) => {
+                self.count_step(value.span())?;
+                let part = self.decided(value).map(Node::Value);
+                part.map_or(Ok(Node::Value(value)), |part| self.settle(part))
+            }
             _ => Ok(Node::Value(value)),
+        }
+    }
+
+    /// What a `const` is set to.
+    pub fn constant(&self, value: &'a Expression<'a>) -> Option<&'a Expression<'a>> {
+        let Expression::Identifier(id) = value.get_inner_expression() else {
+            return None;
+        };
+        self.count_step(id.span).ok()?;
+        let declaration = self.semantic.scoping().symbol_declaration(self.symbol(id)?);
+        match self.semantic.nodes().kind(declaration) {
+            AstKind::VariableDeclarator(it)
+                if it.kind.is_const() && it.id.is_binding_identifier() =>
+            {
+                it.init.as_ref()
+            }
+            _ => None,
         }
     }
 
@@ -278,7 +302,7 @@ impl<'s, 'a> Config<'s, 'a> {
         variable.id.is_binding_identifier() && direct && before && !hoisted
     }
 
-    fn symbol(&self, id: &IdentifierReference<'a>) -> Option<SymbolId> {
+    pub fn symbol(&self, id: &IdentifierReference<'a>) -> Option<SymbolId> {
         let scoping = self.semantic.scoping();
         scoping.get_reference(id.reference_id.get()?).symbol_id()
     }
@@ -405,12 +429,42 @@ impl<'s, 'a> Config<'s, 'a> {
             Err(gap) => Slot::gap(gap),
             Ok(Node::Value(Expression::ObjectExpression(object))) => self.in_object(object, key),
             Ok(Node::Value(Expression::CallExpression(call))) => self.in_call(call, key),
+            // (the spread of a scalar, as of an unset variable, takes nothing from it)
+            Ok(node) if self.is_scalar(node) => Slot::default(),
             Ok(Node::Value(Expression::StaticMemberExpression(member))) => {
                 let object = self.property(Node::Value(&member.object), &member.property.name);
                 self.nested(object, key)
             }
-            Ok(node) if is_undefined(node) => Slot::default(),
-            Ok(node) => Slot::gap(unfollowed(node_span(node))),
+            Ok(node) => match self.parts_have(node, key) {
+                true => Slot::gap(unfollowed(node_span(node))),
+                false => Slot::default(),
+            },
+        }
+    }
+
+    fn is_scalar(&self, node: Node<'a>) -> bool {
+        match node {
+            Node::Value(value) => self.known(value).is_some_and(|it| is_scalar(&it)),
+            Node::Function(_) => false,
+        }
+    }
+
+    /// Whether `node`, which is not followed, may have the property `key`: a choice between objects
+    /// without it has not.
+    fn parts_have(&self, node: Node<'a>, key: &str) -> bool {
+        let has = |part: &'a Expression<'a>| {
+            let slot = self.property(Node::Value(part), key);
+            slot.gap.is_some() || !slot.values.is_empty()
+        };
+        match node {
+            Node::Value(Expression::ConditionalExpression(it)) => {
+                has(&it.consequent) || has(&it.alternate)
+            }
+            // (`a && b` that is not `b` is a falsy `a`)
+            Node::Value(Expression::LogicalExpression(it)) => {
+                has(&it.right) || it.operator != LogicalOperator::And && has(&it.left)
+            }
+            _ => true,
         }
     }
 
@@ -484,21 +538,34 @@ impl<'s, 'a> Config<'s, 'a> {
     /// The name in Vite or Vitest of a called function; a name that nothing defines is its own.
     fn helper_name(&self, callee: &'a Expression<'a>) -> Option<&'a str> {
         if let Expression::Identifier(id) = callee {
-            let symbol = self.symbol(id);
-            return symbol.map_or(Some(id.name.as_str()), |it| self.vite_name(it, None));
+            if self.symbol(id).is_none() {
+                return Some(id.name.as_str());
+            }
         }
-        let Expression::StaticMemberExpression(member) = callee else {
-            return None;
-        };
-        let Expression::Identifier(id) = &member.object else {
-            return None;
-        };
-        self.vite_name(self.symbol(id)?, Some(member.property.name.as_str()))
+        let (name, module) = self.import_of(callee)?;
+        name.filter(|_| matches!(module, "vite" | "vitest/config"))
     }
 
-    /// The name in Vite or Vitest of what is imported or required from there as `symbol`, or of
-    /// the `member` of such a module.
-    fn vite_name(&self, symbol: SymbolId, member: Option<&'a str>) -> Option<&'a str> {
+    /// The name and the module of what `value` is imported or required from: a name, or a member of
+    /// a module; without a name it is the module itself.
+    pub fn import_of(&self, value: &'a Expression<'a>) -> Option<(Option<&'a str>, &'a str)> {
+        match value {
+            Expression::Identifier(id) => self.module_name(self.symbol(id)?, None),
+            Expression::StaticMemberExpression(member) => {
+                let Expression::Identifier(id) = &member.object else {
+                    return None;
+                };
+                self.module_name(self.symbol(id)?, Some(member.property.name.as_str()))
+            }
+            _ => None,
+        }
+    }
+
+    fn module_name(
+        &self,
+        symbol: SymbolId,
+        member: Option<&'a str>,
+    ) -> Option<(Option<&'a str>, &'a str)> {
         let (nodes, scoping) = (self.semantic.nodes(), self.semantic.scoping());
         let declaration = scoping.symbol_declaration(symbol);
         let (name, module) = match (nodes.kind(declaration), nodes.parent_kind(declaration)) {
@@ -512,7 +579,7 @@ impl<'s, 'a> Config<'s, 'a> {
             (AstKind::VariableDeclarator(variable), _) => required(variable, symbol, member)?,
             _ => return None,
         };
-        name.filter(|_| matches!(module, "vite" | "vitest/config"))
+        Some((name, module))
     }
 
     /// The default export, or the `x` of the only `module.exports = x`.
@@ -578,68 +645,30 @@ impl<'s, 'a> Config<'s, 'a> {
         is_other_export(target).then_some(None)
     }
 
-    /// Whether the file has a property or a variable `key`, or a string with that text.
-    pub fn names(&self, key: &'static str) -> bool {
-        key.split('.').all(|key| self.names_part(key))
+    /// Whether the config has the option at the path `key` of `test`: a gap may then change it.
+    pub fn sets(&self, key: &str, slot: &Slot<'a>) -> bool {
+        !slot.values.is_empty() || self.adds(key, slot)
     }
 
-    /// Whether the file has a property at the end of the path `key` (`coverage.enabled`), in
-    /// whatever object, or assigns one. (`names` is for words that the file has for nothing else.)
-    pub fn sets(&self, key: &str) -> bool {
-        let (parent, key) = key
-            .rsplit_once('.')
-            .map_or((None, key), |(parent, key)| (Some(parent), key));
-        let nodes = self.semantic.nodes().iter();
-        let mut sets = nodes.filter(|node| match node.kind() {
-            AstKind::ObjectProperty(it) => it.key.static_name().as_deref() == Some(key),
-            AstKind::StaticMemberExpression(it) => {
-                it.property.name == key && last_name(&it.object) != Some("process")
-            }
-            _ => false,
+    /// Whether the code of the config has the option in another place than the values of `slot`.
+    fn adds(&self, key: &str, slot: &Slot<'a>) -> bool {
+        let reach = self.reach.get_or_init(|| {
+            let exports = self.semantic.nodes().iter().filter_map(|node| {
+                let is_export = match node.kind() {
+                    AstKind::ExportDefaultDeclaration(_) => true,
+                    AstKind::ExportSpecifier(it) => it.exported.name() == "default",
+                    AstKind::AssignmentExpression(it) => {
+                        let target = it.left.span().source_text(self.semantic.source_text());
+                        target.starts_with("module.exports") || target.starts_with("exports.")
+                    }
+                    _ => false,
+                };
+                is_export.then(|| node.kind().span())
+            });
+            Reach::of(self.semantic, exports, "")
         });
-        sets.any(|node| parent.is_none_or(|parent| self.is_inside(node.id(), node.kind(), parent)))
-    }
-
-    /// Whether the property `node` is one of what has the name `parent`.
-    fn is_inside(&self, node: NodeId, kind: AstKind<'a>, parent: &str) -> bool {
-        if let AstKind::StaticMemberExpression(member) = kind {
-            return last_name(&member.object) == Some(parent);
-        }
-        let mut above = self.semantic.nodes().ancestor_kinds(node);
-        above.find_map(|above| match above {
-            AstKind::ObjectProperty(it) => Some(it.key.static_name().as_deref() == Some(parent)),
-            AstKind::VariableDeclarator(it) => {
-                let name = it.id.get_binding_identifier();
-                Some(name.is_some_and(|name| name.name == parent))
-            }
-            _ => None,
-        }) == Some(true)
-    }
-
-    fn names_part(&self, key: &'static str) -> bool {
-        let mut named = self.named.borrow_mut();
-        *named.entry(key).or_insert_with(|| self.find_name(key))
-    }
-
-    fn find_name(&self, key: &str) -> bool {
-        self.semantic.nodes().iter().any(|node| match node.kind() {
-            AstKind::ObjectProperty(p) => p.key.static_name().as_deref() == Some(key),
-            AstKind::PropertyDefinition(p) => p.key.static_name().as_deref() == Some(key),
-            AstKind::StaticMemberExpression(member) => member.property.name == key,
-            AstKind::BindingIdentifier(id) => id.name == key,
-            AstKind::StringLiteral(text) => text.value.contains(key),
-            AstKind::TemplateElement(text) => text.value.raw.contains(key),
-            _ => false,
-        })
-    }
-}
-
-/// `b` of `b` and of `a.b`.
-fn last_name<'e>(expression: &'e Expression) -> Option<&'e str> {
-    match expression {
-        Expression::Identifier(id) => Some(&id.name),
-        Expression::StaticMemberExpression(member) => Some(&member.property.name),
-        _ => None,
+        let known: Vec<Span> = slot.values.iter().map(|it| node_span(*it)).collect();
+        reach.sets(key, &known)
     }
 }
 

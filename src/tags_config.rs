@@ -157,11 +157,11 @@ impl<'a> Reader<'_, 'a> {
         tag_definition(index, &raw.into())
     }
 
-    /// Why a gap may set `key`: one of this file only when the file names the setting.
-    fn may_set(&self, slot: &Slot, key: &'static str) -> Option<String> {
+    /// Why a gap may set `key`: one of this file only when its code has the setting.
+    fn may_set(&self, slot: &Slot<'a>, key: &str) -> Option<String> {
         let gap = slot
             .gap
-            .filter(|gap| !gap.imported && self.config.names(key))?;
+            .filter(|gap| !gap.imported && self.config.sets(key, slot))?;
         Some(self.unseen(gap))
     }
 

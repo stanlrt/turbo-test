@@ -1046,9 +1046,12 @@ fn a_part_that_is_not_followed_never_leaves_a_test_out() {
         ("imp-skiptag", "import x from './x'; export default { test: { tags: [{ name: 'a', skip: true }], ...x } }", "export default TAGS.test", TAGGED, TagFault),
         ("imp-strict", "import x from './x'; export default { test: { strictTags: false, ...x } }", "export default { strictTags: true }", TAGGED, TagFault),
         // conditions
-        ("and", "export default { test: { ...TAGS.test, ...(process.env.NOPE && { tagsFilter: ['smoke'] }) } }", none, TAGGED, Stops),
-        ("ternary", "export default { test: { tags: [{ name: 'a' }], ...(process.env.NOPE ? { strictTags: false } : {}) } }", none, TAGGED, TagFault),
+        ("and", "const on = () => process.env.NOPE; export default { test: { ...TAGS.test, ...(on() && { tagsFilter: ['smoke'] }) } }", none, TAGGED, Stops),
+        ("ternary", "const on = () => process.env.NOPE; export default { test: { tags: [{ name: 'a' }], ...(on() ? { tags: [] } : {}) } }", none, TAGGED, TagFault),
+        ("ternaryknown", "const on = () => process.env.NOPE; export default { test: { tags: [{ name: 'a' }], ...(on() ? { strictTags: false } : {}) } }", none, TAGGED, Passes(BOTH)),
         ("split", "export default { test: { tags: [{ name: 'smoke' }], tagsFilter: process.env.NOPE?.split(',') } }", none, UNTAGGED, Stops),
+        // (a condition on the environment is known)
+        ("env", "export default { test: { ...TAGS.test, ...(process.env.NOPE && { tagsFilter: ['smoke'] }) } }", none, TAGGED, Passes(BOTH)),
         // a change after the definition
         ("change", "const c: any = SMOKE; delete c.test.tagsFilter; export default c", none, TAGGED, Stops),
     ]);
