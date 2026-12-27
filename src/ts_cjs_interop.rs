@@ -72,6 +72,25 @@ fn parent_specs(value: &Value) -> Vec<&str> {
         _ => Vec::new(),
     }
 }
+/// The tsconfig at `path` and every file it extends, also those that are not there.
+pub(crate) fn chain(path: &Path) -> Vec<PathBuf> {
+    let mut found = vec![path.to_path_buf()];
+    let mut at = 0;
+    while at < found.len() {
+        let path = found[at].clone();
+        at += 1;
+        let value = config(&path).unwrap_or_default();
+        for next in parent_specs(&value)
+            .into_iter()
+            .filter_map(|spec| parent_path(&path, spec))
+        {
+            if !found.contains(&next) {
+                found.push(next);
+            }
+        }
+    }
+    found
+}
 fn enter_config(path: &Path, stack: &mut HashSet<PathBuf>) -> Option<PathBuf> {
     let path = crate::canon::canonicalize(path).ok()?;
     if stack.len() >= 32 || !stack.insert(path.clone()) {

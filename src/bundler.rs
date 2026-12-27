@@ -31,6 +31,7 @@ use oxc_ast_visit::{walk, Visit};
 use oxc_parser::Parser;
 use oxc_span::SourceType;
 
+use crate::bundle_inputs::Inputs;
 use crate::esm_cjs::{self, LowerCtx, SourceRef};
 use crate::runner::module_ids;
 
@@ -81,11 +82,24 @@ fn make_resolver() -> oxc_resolver::Resolver {
     })
 }
 
+/// Finds and reads the modules of one bundle, and records what it used.
+struct Reader {
+    resolver: oxc_resolver::Resolver,
+    inputs: Inputs,
+}
+
 /// Resolve a relative specifier from `importer`'s directory to the id of its module: an absolute
 /// file path, with the query of `./m.js?a`, which is a module of its own.
-fn resolve_rel(resolver: &oxc_resolver::Resolver, importer: &Path, spec: &str) -> Option<PathBuf> {
+fn resolve_rel(reader: &mut Reader, importer: &Path, spec: &str) -> Option<PathBuf> {
     let dir = importer.parent()?;
-    let found = resolver.resolve(dir, spec).ok()?;
+    let mut looked = oxc_resolver::ResolveContext::default();
+    let resolver = &reader.resolver;
+    let found = resolver.resolve_with_context(dir, spec, None, &mut looked);
+    let paths = looked.file_dependencies.iter();
+    for path in paths.chain(&looked.missing_dependencies) {
+        reader.inputs.add(path);
+    }
+    let found = found.ok()?;
     let queried = module_ids::script_id(spec, found.path(), dir);
     Some(queried.unwrap_or_else(|| found.full_path()))
 }
@@ -155,9 +169,11 @@ enum Module {
 }
 
 /// A module's JavaScript (transformed when it needs it).
-fn module_js(id: &Path) -> Option<String> {
+fn module_js(id: &Path, inputs: &mut Inputs) -> Option<String> {
     let p = &*module_ids::file_of(id);
     let raw = std::fs::read_to_string(p).ok()?;
+    inputs.add_read(p, raw.as_bytes());
+    inputs.add_manifests(p);
     if p.extension().is_some_and(|ext| ext == "json") {
         let raw = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
         let _: serde_json::Value = serde_json::from_str(raw).ok()?;
@@ -214,15 +230,19 @@ fn module_text(
     Some((text, lexical))
 }
 
-/// Bundle a node_modules package starting at `entry`. `None` → fall back to the esbuild bundle.
-pub fn bundle(entry: &Path) -> Option<String> {
+/// Bundle a node_modules package starting at `entry`, with what the bundle was made of. `None` →
+/// fall back to the esbuild bundle.
+pub(crate) fn bundle(entry: &Path) -> Option<(String, Inputs)> {
     bundle_capped(entry, MAX_MODULES)
 }
 
 /// `bundle` with the module cap injected (`MAX_MODULES` in production).
-fn bundle_capped(entry: &Path, max_modules: usize) -> Option<String> {
+fn bundle_capped(entry: &Path, max_modules: usize) -> Option<(String, Inputs)> {
     let entry = module_ids::canonical(entry)?;
-    let resolver = make_resolver();
+    let mut reader = Reader {
+        resolver: make_resolver(),
+        inputs: Inputs::new(),
+    };
 
     let mut order: Vec<PathBuf> = Vec::new();
     let mut id_of: HashMap<PathBuf, usize> = HashMap::new();
@@ -239,7 +259,7 @@ fn bundle_capped(entry: &Path, max_modules: usize) -> Option<String> {
             return None;
         }
         visit_module(
-            &resolver,
+            &mut reader,
             p,
             &mut order,
             &mut id_of,
@@ -248,7 +268,8 @@ fn bundle_capped(entry: &Path, max_modules: usize) -> Option<String> {
         )?;
     }
 
-    assemble_bundle(&modules, &order, &id_of)
+    let code = assemble_bundle(&modules, &order, &id_of)?;
+    Some((code, reader.inputs))
 }
 
 /// Pass 2: transform + wrap each module, then emit the entry-module call.
@@ -318,7 +339,7 @@ fn js_string(text: &str) -> String {
 
 /// Record one module (stub or JS) into the walk; push each unseen edge onto the queue.
 fn visit_module(
-    resolver: &oxc_resolver::Resolver,
+    reader: &mut Reader,
     p: PathBuf,
     order: &mut Vec<PathBuf>,
     id_of: &mut HashMap<PathBuf, usize>,
@@ -329,19 +350,20 @@ fn visit_module(
     order.push(p.clone());
 
     if let Some(stub) = asset_stub(&p) {
+        reader.inputs.add(&module_ids::file_of(&p));
         modules.push(Module::Stub(stub));
         return Some(());
     }
 
-    let js = module_js(&p)?;
-    let edges = collect_edges(resolver, &p, &js, id_of, queue);
+    let js = module_js(&p, &mut reader.inputs)?;
+    let edges = collect_edges(reader, &p, &js, id_of, queue);
     modules.push(Module::Js { js, edges });
     Some(())
 }
 
 /// Resolve each relative spec in `js` against `from`; queue newly seen targets.
 fn collect_edges(
-    resolver: &oxc_resolver::Resolver,
+    reader: &mut Reader,
     from: &Path,
     js: &str,
     id_of: &HashMap<PathBuf, usize>,
@@ -351,7 +373,12 @@ fn collect_edges(
     for spec in collect_relative_specs(js) {
         // (one ES module for import and require: the host's)
         let bundled = |abs: &PathBuf| !crate::runner::is_packages_esm(abs);
-        if let Some(abs) = resolve_rel(resolver, from, &spec).filter(bundled) {
+        let found = resolve_rel(reader, from, &spec);
+        if let Some(abs) = &found {
+            // what kind of module it is decides whether it is bundled
+            reader.inputs.add_manifests(&module_ids::file_of(abs));
+        }
+        if let Some(abs) = found.filter(bundled) {
             if !id_of.contains_key(&abs) {
                 queue.push(abs.clone());
             }

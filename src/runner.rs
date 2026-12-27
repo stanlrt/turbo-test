@@ -1846,7 +1846,7 @@ fn esbuild_bundle_full(
                 .insert(out.clone(), src_dir.to_path_buf())
         });
     }
-    if out.exists() {
+    if crate::bundle_inputs::read(&out).is_some() {
         CACHE_HITS.fetch_add(1, Ordering::Relaxed);
         return Some(out);
     }
@@ -1889,7 +1889,7 @@ fn bundle_full_cache_path(
         k.hash(&mut h);
         v.hash(&mut h);
     }
-    "esb-v7-hoisted-setup-import-origin".hash(&mut h);
+    "esb-v8-inputs".hash(&mut h);
     mr_enabled().hash(&mut h);
     cache_dir().join(format!("esb-{:016x}.mjs", h.finish()))
 }
@@ -1923,7 +1923,8 @@ fn esbuild_bundle_full_build(
     out: &Path,
     tsconfig: Option<PathBuf>,
 ) -> Option<PathBuf> {
-    let mut cmd = build_full_bundle_cmd(file, externals, root, esbuild, tsconfig);
+    let mut cmd = build_full_bundle_cmd(file, externals, root, esbuild, tsconfig.clone());
+    let metafile = EsbuildMetafile::new(out, &mut cmd);
     // Write to a UNIQUE temp outfile, then atomically rename into the content-addressed cache
     // path. esbuild's --outfile writes NON-atomically (it truncates+streams to the target), so
     // pointing it straight at `out` lets a concurrent worker — which only checks `out.exists()`
@@ -1940,6 +1941,7 @@ fn esbuild_bundle_full_build(
         cmd.stderr(std::process::Stdio::null());
     }
     let status = cmd.status().ok();
+    let inputs = metafile.inputs(root);
     if !status.map(|s| s.success()).unwrap_or(false) || !tmp.exists() {
         let _ = std::fs::remove_file(&tmp);
         return None;
@@ -1952,9 +1954,24 @@ fn esbuild_bundle_full_build(
     if !externals.is_empty() && !rewrite_map.is_empty() {
         rewrite_mock_imports_in(&tmp, externals, rewrite_map);
     }
+    end_with_inputs(&tmp, inputs, file, tsconfig.as_deref());
     // Publish atomically: `out` only ever becomes visible fully-written. A racing worker either
     // sees no `out` (and builds its own temp) or the complete file — never a partial one.
     publish_bundle(&tmp, out).then(|| out.to_path_buf())
+}
+
+/// End the bundle of `file` in `tmp` with its inputs. Without them it is used, but not again.
+fn end_with_inputs(
+    tmp: &Path,
+    inputs: Option<crate::bundle_inputs::Inputs>,
+    file: &Path,
+    tsconfig: Option<&Path>,
+) {
+    let Some(mut inputs) = inputs else { return };
+    if let Some(tsconfig) = tsconfig {
+        inputs.add_tsconfig(file, tsconfig);
+    }
+    crate::bundle_inputs::append(tmp, &inputs);
 }
 
 /// Build the esbuild command-line for `esbuild_bundle_full_build`, up to (but not including) the
@@ -5147,7 +5164,8 @@ fn native_dep_cjs(file: &Path) -> Option<String> {
     // v15: an `import()` is the host's (`__ttImportFrom`)
     // v16: in Vite mode a relative require of an ES module is the host's
     // v18: the entry runs in the host's module object, and again by the host when it failed
-    "native-dep-v18-bundle".hash(&mut h);
+    // v19: ends with the list of its inputs
+    "native-dep-v19-bundle".hash(&mut h);
     crate::vite_modules::enabled().hash(&mut h);
     // the bundle inlines the package's whole relative graph, not just this file: two installs
     // with the same entry file (user-event 14.6.1 / 14.6.8) differ inside, so the key names this
@@ -5165,7 +5183,7 @@ fn native_dep_cjs(file: &Path) -> Option<String> {
     let node = is_esm_module(file);
     node.hash(&mut h);
     let cache = cache_dir().join(format!("ntvdep-{:016x}.cjs", h.finish()));
-    if let Ok(c) = std::fs::read_to_string(&cache) {
+    if let Some(c) = crate::bundle_inputs::read(&cache) {
         CACHE_HITS.fetch_add(1, Ordering::Relaxed);
         return Some(c);
     }
@@ -5176,7 +5194,7 @@ fn native_dep_cjs(file: &Path) -> Option<String> {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     // Another worker can publish while this worker waits. Failed transforms are not cached.
-    if let Ok(code) = std::fs::read_to_string(&cache) {
+    if let Some(code) = crate::bundle_inputs::read(&cache) {
         CACHE_HITS.fetch_add(1, Ordering::Relaxed);
         return Some(code);
     }
@@ -5187,8 +5205,9 @@ fn native_dep_cjs(file: &Path) -> Option<String> {
     if let Some(count) = race_count {
         count.fetch_add(1, Ordering::Relaxed);
     }
-    let code = dep_interop(crate::bundler::bundle(id)?, node);
-    write_atomic(&cache, &code);
+    let (code, inputs) = crate::bundler::bundle(id)?;
+    let code = dep_interop(code, node);
+    crate::bundle_inputs::write(&cache, &code, &inputs);
     Some(code)
 }
 
@@ -6572,8 +6591,35 @@ fn e12_enabled() -> bool {
     std::env::var("TURBO_NO_E12").is_err()
 }
 
+/// The metafile of one esbuild run: which files it read, and for which imports.
+struct EsbuildMetafile {
+    path: PathBuf,
+    started: std::time::SystemTime,
+}
+
+impl EsbuildMetafile {
+    /// Make `cmd` write one beside `cache`.
+    fn new(cache: &Path, cmd: &mut std::process::Command) -> Self {
+        let seq = ATOMIC_SEQ.fetch_add(1, Ordering::Relaxed);
+        let path = cache.with_extension(format!("tmp{}-{seq}.json", std::process::id()));
+        cmd.arg(format!("--metafile={}", path.display()));
+        EsbuildMetafile {
+            path,
+            started: std::time::SystemTime::now(),
+        }
+    }
+
+    /// The inputs of the run in `root`, which has ended.
+    fn inputs(self, root: &Path) -> Option<crate::bundle_inputs::Inputs> {
+        let text = std::fs::read_to_string(&self.path);
+        let _ = std::fs::remove_file(&self.path);
+        crate::bundle_inputs::Inputs::from_metafile(&text.ok()?, root, self.started)
+    }
+}
+
 /// Bundle a node_modules entry to CJS (one esbuild call per package entry), with react family
-/// externalized so it's shared. Returns the bundled code. Cached by entry+mtime.
+/// externalized so it's shared. Returns the bundled code. Cached by entry+mtime, and served while
+/// its inputs are unchanged.
 fn esbuild_bundle_dep_cjs(abs: &Path) -> Option<String> {
     let root = project_root(abs)?;
     let esbuild = esbuild_bin(&root);
@@ -6593,9 +6639,10 @@ fn esbuild_bundle_dep_cjs(abs: &Path) -> Option<String> {
     // v5: package ES modules marked "pkg" (turbo-test#159)
     // v6: each module's own `__filename` and `__dirname`
     // v7: which it may assign
-    "mr-dep-v7".hash(&mut h);
+    // v8: ends with the list of its inputs
+    "mr-dep-v8".hash(&mut h);
     let cache = cache_dir().join(format!("mrdep-{:016x}.cjs", h.finish()));
-    if let Ok(c) = std::fs::read_to_string(&cache) {
+    if let Some(c) = crate::bundle_inputs::read(&cache) {
         CACHE_HITS.fetch_add(1, Ordering::Relaxed);
         return Some(c);
     }
@@ -6624,8 +6671,15 @@ fn esbuild_bundle_dep_cjs(abs: &Path) -> Option<String> {
         "--packages=external",
     ]);
     crate::plugin_transforms::apply_react(&mut cmd);
-    let out = cmd.stderr(std::process::Stdio::null()).output().ok()?;
-    if !out.status.success() {
+    let metafile = EsbuildMetafile::new(&cache, &mut cmd);
+    // esbuild writes a metafile only beside an output file
+    let bundle = metafile.path.with_extension("cjs");
+    cmd.arg(format!("--outfile={}", bundle.display()));
+    let out = cmd.stderr(std::process::Stdio::null()).output();
+    let inputs = metafile.inputs(&root);
+    let code = std::fs::read_to_string(&bundle);
+    let _ = std::fs::remove_file(&bundle);
+    if !out.ok()?.status.success() {
         return None;
     }
     // Same postprocess as per-file transform: configurable export getters + the __toESM
@@ -6634,11 +6688,13 @@ fn esbuild_bundle_dep_cjs(abs: &Path) -> Option<String> {
     // whole module, so `import styled from '@emotion/styled'` yields the exports object instead
     // of the styled function (breaking flux-ui etc.).
     let code = fill_import_meta(
-        postprocess_mr_dep_cjs(String::from_utf8(out.stdout).ok()?, is_esm_module(abs)),
+        postprocess_mr_dep_cjs(code.ok()?, is_esm_module(abs)),
         Some(&root),
     );
     let code = crate::transform::fill_module_paths(code, &root);
-    write_atomic(&cache, &code);
+    if let Some(inputs) = inputs {
+        crate::bundle_inputs::write(&cache, &code, &inputs);
+    }
     Some(code)
 }
 
