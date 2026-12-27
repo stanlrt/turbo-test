@@ -2193,6 +2193,7 @@ fn every_accepted_flag_is_handled_by_the_launcher_or_the_runner() {
             environment: None,
             changed: None,
             since_last_run: false,
+            deps_json: None,
             isolate: None,
             globals: false,
             pass_with_no_tests: false,
