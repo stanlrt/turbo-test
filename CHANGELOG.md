@@ -83,6 +83,7 @@ All notable changes to `@miaskiewicz/turbo-test`. Format based on
 
 ### Fixed
 
+- `import('data:application/javascript,...')` works while a hook of `module.registerHooks` is on, as in Node.
 - With environment `jsdom`, what Node gives as a URL, such as that of `pathToFileURL`, is an `instanceof URL`, as in Vitest.
   Packages that check it, such as `sass` for the URLs of an importer, refused it.
 - An error that holds a large graph of objects, such as one of `sass`, is reported. Printing it took all memory, and the

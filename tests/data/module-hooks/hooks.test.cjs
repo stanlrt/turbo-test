@@ -145,6 +145,8 @@ test('the loads that Node has of its own', async () => {
   const pass = { resolve: (s, c, next) => next(s, c), load: (u, c, next) => next(u, c) };
   await using(pass, async () => {
     assert.strictEqual((await load('data:text/javascript,export default 5')).default, 5);
+    assert.strictEqual((await load('data:application/javascript,export%20default%206')).default, 6);
+    assert.strictEqual((await load('data:application/javascript;charset=utf-8;base64,ZXhwb3J0IGRlZmF1bHQgNw==')).default, 7);
     assert.strictEqual(await code(() => load('../kit-esm')), 'ERR_UNSUPPORTED_DIR_IMPORT');
     assert.strictEqual(await code(() => load('../../notes.odd')), 'ERR_UNKNOWN_FILE_EXTENSION');
     assert.deepStrictEqual((await load('../kit/package.json', { with: { type: 'json' } })).default, { name: 'kit' });

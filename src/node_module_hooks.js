@@ -141,7 +141,8 @@ function __hookResolve(specifier, parentURL, kind, importAttributes) {
 
 function __hookData(url) {
   const [, type, base64, body] = /^data:([^,;]*)[^,]*?(;base64)?,(.*)$/s.exec(url) ?? [];
-  const format = { 'text/javascript': 'module', 'application/json': 'json', 'application/wasm': 'wasm' }[type];
+  const formats = { 'text/javascript': 'module', 'application/javascript': 'module', 'application/json': 'json', 'application/wasm': 'wasm' };
+  const format = formats[type?.trim().toLowerCase()];
   return { format, source: Buffer.from(decodeURIComponent(body ?? ''), base64 ? 'base64' : 'utf8') };
 }
 function __hookScheme(url) {
