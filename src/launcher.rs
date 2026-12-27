@@ -2475,7 +2475,13 @@ pub struct Plan {
 pub fn prepare(raw: Vec<String>) -> Vec<String> {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     if let Some(list) = named_value(&canonical_argv(&raw), &["--deps-json"]) {
-        crate::deps_json::forget(&cwd.join(list));
+        // (before the config is read, which can end the run)
+        let target = cwd.join(list);
+        if let Some(error) = crate::deps_json::refusal(&target) {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        crate::deps_json::forget(&target);
     }
     let t_host = crate::perf_profile::start();
     ask_vitest::read_config(&raw, &cwd);
@@ -3008,11 +3014,8 @@ fn request_deps_json(
         return Err("turbo-test: --deps-json needs a file name".into());
     }
     let target = absolute_in(proc_cwd, Path::new(target));
-    if !crate::deps_json::is_replaceable(&target) {
-        return Err(format!(
-            "turbo-test: --deps-json: '{}' exists and is not a list from an earlier run; it is left as it is",
-            target.display()
-        ));
+    if let Some(error) = crate::deps_json::refusal(&target) {
+        return Err(error);
     }
     env.push((
         crate::deps_json::TARGET,

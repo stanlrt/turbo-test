@@ -173,7 +173,7 @@ fn a_list_that_cannot_be_written_fails_the_run() {
     let missing = turbo_test(&p.dir, &["--deps-json"], &[]);
     assert_eq!(missing.code, Some(1), "{}", missing.all());
     assert!(
-        missing.stderr.contains("--deps-json needs a file name"),
+        missing.stderr.contains("`--deps-json` value is missing"),
         "{}",
         missing.all()
     );
@@ -433,6 +433,10 @@ fn changes_outside_its_own_temporary_folder_make_the_list_incomplete() {
         ),
         ("process.chdir(R('no'))", ""),
         ("process.chdir(__dirname)", metadata),
+        (
+            "const to = own() + '/copy'; fs.copyFileSync(R('x.txt'), to); fs.statSync(to)",
+            metadata,
+        ),
     ] {
         let source = format!(
             "const fs = require('fs'), path = require('path'), R = n => path.join(__dirname, n);

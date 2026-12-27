@@ -2567,7 +2567,7 @@ const __readdirIsDir = (full, type) => {
 };
 const __readdirJoin = (dir, name) => (dir.endsWith('/') ? dir + name : dir + '/' + name);
 // the entries [name, type, folder] under `base`
-// (readdir goes into a link to a folder; opendir does not, nor does fs.promises.readdir with file types)
+// (readdir goes into a link to a folder; opendir does not, nor before Node 26 does fs.promises.readdir with file types)
 const __readdirEntries = (base, recursive, links = true) => {
   if (!recursive) return globalThis.__fs_readdir(base).map(([name, type]) => [name, type, base]);
   const out = [], queue = [base];
@@ -2596,10 +2596,10 @@ function __readdirDirents(entries, base, given, encoding) {
   });
 }
 const __readdir = (p, options) => __readdirOf(p, __fsGiven(options), true);
-// (of all forms only this one, with file types, stays out of links to folders)
+// (of all forms only this one, with file types, stays out of links to folders, until Node 26)
 const __readdirPromised = (p, options) => {
   const given = __fsGiven(options);
-  return __readdirOf(p, given, !given.withFileTypes);
+  return __readdirOf(p, given, !given.withFileTypes || globalThis.__ttNodeFeatures >= 26);
 };
 const __readdirOf = (p, { recursive, withFileTypes, encoding }, links) => {
   const base = __fsPath(p);

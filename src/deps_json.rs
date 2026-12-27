@@ -32,8 +32,10 @@ thread_local! {
     static OWN: RefCell<HashSet<PathBuf>> = RefCell::new(HashSet::new());
     /// The descriptors it opened.
     static OPENED: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
-    /// Whether it copied a file from elsewhere, with its times and mode, into a folder of its own.
-    static COPIED: Cell<bool> = const { Cell::new(false) };
+    /// What it copied from elsewhere into a folder of its own, with the times and the mode.
+    static COPIED: RefCell<HashSet<PathBuf>> = RefCell::new(HashSet::new());
+    /// Whether it moved or linked something after that: a copy can then be at any path.
+    static MOVED: Cell<bool> = const { Cell::new(false) };
     /// Its snapshot file.
     static SNAPSHOT: RefCell<PathBuf> = const { RefCell::new(PathBuf::new()) };
 }
@@ -46,7 +48,8 @@ pub(crate) fn tracing() -> bool {
 pub(crate) fn begin(file: &Path) {
     OWN.with(|own| own.borrow_mut().clear());
     OPENED.with(|opened| opened.borrow_mut().clear());
-    COPIED.set(false);
+    COPIED.with(|copied| copied.borrow_mut().clear());
+    MOVED.set(false);
     let snapshot = crate::resolved_config::snapshot_path(&crate::vite_watch::absolute(file));
     SNAPSHOT.with(|known| *known.borrow_mut() = snapshot.unwrap_or_default());
 }
@@ -470,11 +473,15 @@ fn before_change(way: Way, path: &Path, second: &str) {
         Way::Copy => {
             read(path);
             change(Path::new(second));
-            COPIED.set(COPIED.get() || !is_own(path));
+            if !is_own(path) || is_copied(path) {
+                let copy = destination(&absolute(Path::new(second)));
+                COPIED.with(|copied| copied.borrow_mut().insert(copy));
+            }
         }
         Way::Move => {
             change(path);
             change(Path::new(second));
+            MOVED.set(COPIED.with(|copied| !copied.borrow().is_empty()));
         }
         Way::Link => link(path, Path::new(second)),
         Way::Descriptor => descriptor(&path.to_string_lossy()),
@@ -566,9 +573,17 @@ fn descriptor_operation(operation: &str, of: &str) {
     }
 }
 
+fn absolute(path: &Path) -> PathBuf {
+    std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn is_copied(path: &Path) -> bool {
+    MOVED.get() || COPIED.with(|copied| copied.borrow().contains(&destination(&absolute(path))))
+}
+
 /// Whether `path` is inside a folder the running test file made itself.
 fn is_own(path: &Path) -> bool {
-    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let path = absolute(path);
     let mut above = path.ancestors();
     let real = above.find_map(|dir| crate::canon::canonicalize(dir).ok());
     OWN.with(|own| {
@@ -612,7 +627,7 @@ fn destination(path: &Path) -> PathBuf {
 }
 
 fn read(path: &Path) {
-    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let path = absolute(path);
     if is_own(&path) {
         return;
     }
@@ -626,8 +641,8 @@ fn read(path: &Path) {
 fn metadata(path: &Path, missing: bool) {
     if missing {
         read(path);
-    } else if COPIED.get() {
-        incomplete(METADATA); // a copy has the times and the mode of its source
+    } else if is_copied(path) {
+        incomplete(METADATA); // of its source
     } else {
         unless_own(path, METADATA);
     }
@@ -1161,8 +1176,18 @@ fn test_json(file: &str, test: &Test) -> Value {
     })
 }
 
+/// Why the list must not be written to `target`.
+pub(crate) fn refusal(target: &Path) -> Option<String> {
+    (!is_replaceable(target)).then(|| {
+        format!(
+            "turbo-test: --deps-json: '{}' exists and is not a list from an earlier run; it is left as it is",
+            target.display()
+        )
+    })
+}
+
 /// Whether the list may be written to `path`: nothing is there, an empty file, or an earlier list.
-pub(crate) fn is_replaceable(path: &Path) -> bool {
+fn is_replaceable(path: &Path) -> bool {
     let Ok(there) = std::fs::metadata(path) else {
         return is_missing(path);
     };

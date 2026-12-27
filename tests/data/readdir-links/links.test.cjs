@@ -4,7 +4,9 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-test('only fs.promises.readdir with file types stays out of links to folders', async () => {
+const goesIn = (globalThis.__ttNodeFeatures ?? Number(process.versions.node.split('.')[0])) >= 26;
+
+test('before Node 26 only fs.promises.readdir with file types stays out of links to folders', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'readdir-links-'));
   const top = path.join(root, 'top');
   fs.mkdirSync(path.join(top, 'real/deep'), { recursive: true });
@@ -24,6 +26,6 @@ test('only fs.promises.readdir with file types stays out of links to folders', a
   assert.deepEqual(paths(await byCallback(names)), all);
   assert.deepEqual(paths(await byCallback(types)), all);
   assert.deepEqual(paths(await fs.promises.readdir(top, names)), all);
-  assert.deepEqual(paths(await fs.promises.readdir(top, types)), outside);
+  assert.deepEqual(paths(await fs.promises.readdir(top, types)), goesIn ? all : outside);
   fs.rmSync(root, { recursive: true });
 });
