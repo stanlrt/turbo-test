@@ -1848,7 +1848,6 @@ fn esbuild_bundle_full(
     }
     if crate::bundle_inputs::read(&out).is_some() {
         CACHE_HITS.fetch_add(1, Ordering::Relaxed);
-        crate::deps_json::bundled(file, &out);
         return Some(out);
     }
     CACHE_MISSES.fetch_add(1, Ordering::Relaxed);
@@ -2442,6 +2441,9 @@ pub(crate) fn dependency_setup_files(entry: &Path) -> Vec<PathBuf> {
         if config.jest {
             let _ = jest_setup_files_from(&config.dir, &config.text);
             files.extend(JEST_EARLY_SETUP.with(|early| early.borrow().clone()));
+        } else if crate::run_history::enabled() {
+            // (the files are kept from the first test file on; what finding them read is not)
+            let _ = parse_setup_files_array(&config.text, &config.dir);
         }
         return files;
     }
@@ -5185,7 +5187,6 @@ fn native_dep_cjs(file: &Path) -> Option<String> {
     node.hash(&mut h);
     let cache = cache_dir().join(format!("ntvdep-{:016x}.cjs", h.finish()));
     if let Some(c) = crate::bundle_inputs::read(&cache) {
-        crate::deps_json::bundled(file, &cache);
         CACHE_HITS.fetch_add(1, Ordering::Relaxed);
         return Some(c);
     }
@@ -6645,7 +6646,6 @@ fn esbuild_bundle_dep_cjs(abs: &Path) -> Option<String> {
     "mr-dep-v8".hash(&mut h);
     let cache = cache_dir().join(format!("mrdep-{:016x}.cjs", h.finish()));
     if let Some(c) = crate::bundle_inputs::read(&cache) {
-        crate::deps_json::bundled(abs, &cache);
         CACHE_HITS.fetch_add(1, Ordering::Relaxed);
         return Some(c);
     }
@@ -17199,6 +17199,8 @@ fn select_reuse_environment(entry_abs: &Path) {
 /// Reuse path: run one file on this worker's persistent isolate+context. node_modules modules
 /// stay evaluated across files; per-file framework + app state is reset between files.
 fn run_test_file_reused(entry_abs: &Path, plan: &EntryPlan) -> Result<TestReport, String> {
+    // a module an earlier file loaded is not loaded again, so its reads are not seen
+    crate::deps_json::incomplete("shares modules with other test files");
     let profile = runtime_profile(entry_abs);
     select_reuse_environment(entry_abs);
     select_reuse_profile(profile);

@@ -273,6 +273,12 @@ pub fn capture_unresolved(spec: &str, from_dir: &Path) {
     }
 }
 
+/// The running test file loads something on another thread, where nothing is recorded: it always
+/// runs again.
+pub(crate) fn capture_unseen() {
+    mark(UNRESOLVED.into(), || UNREADABLE.into());
+}
+
 /// The files that configure a run, in any folder at or above a test.
 pub(crate) fn config_names() -> impl Iterator<Item = &'static str> {
     const OTHERS: [&str; 7] = [

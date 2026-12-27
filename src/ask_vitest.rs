@@ -77,6 +77,7 @@ pub fn read_config(raw: &[String], cwd: &Path) {
 
 /// Take the settings from the project's Vitest, unless its config is that of an app beside Jest.
 fn ask(doubts: &[Doubt], flags: &Flags, cwd: &Path) {
+    crate::resolved_config::asking();
     let ask = || crate::vite_host::resolve(cwd, flags.given(true), &host_folder());
     let resolved = told_when_slow(ask);
     let is_beside_jest = is_beside_jest(flags, cwd);

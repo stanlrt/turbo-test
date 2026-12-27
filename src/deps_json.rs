@@ -6,11 +6,10 @@
 //! something no list can name (a child process, a socket, an addon, ...), and the files inside
 //! bundled packages. They travel with the fingerprints under [`MARK`] keys, which the history
 //! drops. An unknown way out must make a list incomplete, never silently short.
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
@@ -33,6 +32,8 @@ thread_local! {
     static OWN: RefCell<HashSet<PathBuf>> = RefCell::new(HashSet::new());
     /// The descriptors it opened.
     static OPENED: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+    /// Whether it copied a file from elsewhere, with its times and mode, into a folder of its own.
+    static COPIED: Cell<bool> = const { Cell::new(false) };
     /// Its snapshot file.
     static SNAPSHOT: RefCell<PathBuf> = const { RefCell::new(PathBuf::new()) };
 }
@@ -45,25 +46,9 @@ pub(crate) fn tracing() -> bool {
 pub(crate) fn begin(file: &Path) {
     OWN.with(|own| own.borrow_mut().clear());
     OPENED.with(|opened| opened.borrow_mut().clear());
-    let file = crate::vite_watch::absolute(file);
-    let mut name = file.file_name().unwrap_or_default().to_os_string();
-    name.push(".snap");
-    let snapshot = file.with_file_name("__snapshots__").join(name);
-    SNAPSHOT.with(|known| *known.borrow_mut() = snapshot);
-}
-
-/// When the cached bundle that ran for a file was made, by the file.
-static BUNDLES: Mutex<BTreeMap<PathBuf, u128>> = Mutex::new(BTreeMap::new());
-
-/// `file` runs from the bundle at `cache`, which is not made again when a file inside it changes.
-pub(crate) fn bundled(file: &Path, cache: &Path) {
-    let made = std::fs::metadata(cache).and_then(|meta| meta.modified());
-    if let (true, Ok(made)) = (tracing(), made) {
-        let mut bundles = BUNDLES
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        bundles.insert(file.to_path_buf(), nanos(made));
-    }
+    COPIED.set(false);
+    let snapshot = crate::resolved_config::snapshot_path(&crate::vite_watch::absolute(file));
+    SNAPSHOT.with(|known| *known.borrow_mut() = snapshot.unwrap_or_default());
 }
 
 /// The running test file's list has a gap, for this reason.
@@ -102,6 +87,8 @@ enum Way {
     Out(&'static str),
     /// Reaches it too, unless the operation (argument 0) only resets or polls the transport.
     Operation(&'static str),
+    /// Reaches it for this operation (argument 0) only.
+    Only(&'static str, &'static str),
     /// Reads the file at argument 0, or looks whether it is there.
     Read,
     /// Depends on more of argument 0 than its content (its times, mode or links).
@@ -110,6 +97,8 @@ enum Way {
     LinkMetadata,
     /// Either of the two: argument 1 says whether it is of a link itself.
     Stat,
+    /// Makes argument 0 the working directory. The relative paths after it are not followed.
+    Enter,
     /// Lists the folder at argument 0.
     Folder,
     /// `open` of argument 0 with the flags of argument 1; returns a descriptor.
@@ -122,7 +111,7 @@ enum Way {
     Change,
     /// Copies the file at argument 0 to argument 1.
     Copy,
-    /// Moves argument 0 to argument 1.
+    /// Moves argument 0 to argument 1, or makes the second name of one file.
     Move,
     /// Makes a link to argument 0 at argument 1.
     Link,
@@ -138,14 +127,16 @@ const SPECIAL: &str = "reads something that is not a regular file";
 const CHANGES: &str = "changes files outside a temporary folder of its own";
 const ADDON: &str = "loads a native addon";
 const FONTS: &str = "paints with the fonts of the system";
+const HOOKS: &str = "registers module hooks";
+const VITE: &str = "loads modules through Vite";
+const NAMES: &str = "uses a file name that is not UTF-8";
 const DESCRIPTOR: &str = "uses a file descriptor it did not open";
 
 /// The natives that can leave the module graph.
-const WAYS: [(&str, Way); 25] = [
+const WAYS: [(&str, Way); 53] = [
     ("__ttSpawnSync", Way::Out(PROGRAMS)),
     ("__ttAsyncProcess", Way::Operation(PROGRAMS)),
     ("__ttTcp", Way::Operation(SOCKETS)),
-    ("__ttHttp", Way::Operation(SOCKETS)),
     ("__ttFsWatch", Way::Out("watches files")),
     ("__ttLegacyAddonRequest", Way::Out(ADDON)),
     ("__ttRasterPaint", Way::Out(FONTS)),
@@ -167,12 +158,58 @@ const WAYS: [(&str, Way); 25] = [
     ("__fs_copyFile", Way::Copy),
     ("__fs_rename", Way::Move),
     ("__fs_symlinkSync", Way::Link),
+    ("__ttDns", Way::Operation(SOCKETS)),
+    ("__ttDatagram", Way::Out(SOCKETS)),
+    ("__ttProcessDlopen", Way::Out(ADDON)),
+    ("__ttSqlite", Way::Out("uses a database")),
+    ("__ttKill", Way::Out("signals other processes")),
+    ("__ttStdinRead", Way::Out("reads the standard input")),
+    // what a worker does is recorded nowhere: the records belong to the thread of the test file
+    ("__ttThreadStart", Way::Out("runs a worker thread")),
+    // while hooks are on, modules load without the resolver
+    ("__ttHooksOn", Way::Out(HOOKS)),
+    ("__ttNodeFile", Way::Out(HOOKS)),
+    ("__ttNodePackage", Way::Out(HOOKS)),
+    ("__ttNodePackageType", Way::Out(HOOKS)),
+    ("__ttNodeModule", Way::Out(HOOKS)),
+    ("__ttViteRequest", Way::Out(VITE)),
+    ("__ttViteFetch", Way::Out(VITE)),
+    ("__ttViteResolve", Way::Out(VITE)),
+    ("__ttViteCompile", Way::Out(VITE)),
+    ("__ttViteCompileHandle", Way::Out(VITE)),
+    ("__ttHeapFacts", Way::Only("write snapshot", CHANGES)),
+    (
+        "__ttOsFacts",
+        Way::Only("user", "reads the account of the user"),
+    ),
+    ("__ttChdir", Way::Enter),
+    ("__fs_statfs", Way::Out(METADATA)),
+    ("__fs_utimes", Way::Change),
+    ("__fs_chown", Way::Change),
+    ("__fs_futimes", Way::Out(CHANGES)),
+    ("__fs_fchown", Way::Out(CHANGES)),
+    ("__fs_link", Way::Move),
+    // only a pipe, a socket or a terminal is waited for
+    ("__ttFsWaitOpen", Way::Out(SPECIAL)),
+    ("__ttFsWaitRead", Way::Descriptor),
+    ("__ttFsWaitWrite", Way::Descriptor),
 ];
 
 /// The natives known to depend on no file, or on files the resolver records when they load. A
 /// native in neither list makes a list incomplete: one added later must be placed first.
-const KNOWN: [&str; 73] = [
+const KNOWN: [&str; 150] = [
     // loading: every path goes through the resolver
+    "__ttAsyncDone",
+    "__ttAsyncEnd",
+    "__ttAsyncNeed",
+    "__ttAsyncStep",
+    "__ttMockMaking",
+    "__ttMocksBelow",
+    "__ttNativeImport",
+    "__ttNodeLoaded",
+    "__ttPackageRefusal",
+    "__ttRuntimePart",
+    "__ttSyncBuiltins",
     "__nativeRequire",
     "__ttCache",
     "__ttImportActual",
@@ -192,6 +229,36 @@ const KNOWN: [&str; 73] = [
     "__ttSaveModules",
     "__ttUnmock",
     // values in, values out
+    "__ttAesBlocks",
+    "__ttBytesToText",
+    "__ttConvexCall",
+    "__ttConvexDestroy",
+    "__ttDeserializer",
+    "__ttEncodeInto",
+    "__ttIdnaToUnicode",
+    "__ttInspectKind",
+    "__ttInspectParts",
+    "__ttIpcDeserialize",
+    "__ttIpcSerialize",
+    "__ttIsExternal",
+    "__ttIsProxy",
+    "__ttMarkUncloneable",
+    "__ttNodeHasModuleSyntax",
+    "__ttPathBytes",
+    "__ttPathOfBytes",
+    "__ttRootCertificates",
+    "__ttSerializer",
+    "__ttStripTypes",
+    "__ttTextToBytes",
+    "__ttUrlParse",
+    "__ttUrlSet",
+    "__ttUtf8Length",
+    "__ttWebCrypto",
+    "__ttWriteText",
+    "__ttZlibLevel",
+    "__ttZlibLimit",
+    "__ttZlibRead",
+    "__ttZstdOpen",
     "__fs_openFlags",
     "__ttAesGcm",
     "__ttBlockList",
@@ -204,7 +271,6 @@ const KNOWN: [&str; 73] = [
     "__ttFastRead",
     "__ttFastWrite",
     "__ttFsGlobMatch",
-    "__ttGzip",
     "__ttIdnaToAscii",
     "__ttIsIP",
     "__ttIsPromise",
@@ -225,6 +291,26 @@ const KNOWN: [&str; 73] = [
     "__ttZlibOpen",
     "__ttZlibWrite",
     // the state of the isolate and the process
+    "__ttCollectGarbage",
+    "__ttFactoryFrameGet",
+    "__ttFactoryFrameSet",
+    "__ttHeapStatistics",
+    "__ttLiveLog",
+    "__ttLivePassed",
+    "__ttLiveSuite",
+    "__ttLiveTest",
+    "__ttLoopIdle",
+    "__ttMemory",
+    "__ttNetworkInterfaces",
+    "__ttNodeFacts",
+    "__ttPriority",
+    "__ttProcessEnv",
+    "__ttProcessIds",
+    "__ttStdinWait",
+    "__ttThreadCpuUsage",
+    "__ttTtyIs",
+    "__ttTtyRaw",
+    "__ttTtySize",
     "__ttActivateBackend",
     "__ttAsyncFrameGet",
     "__ttAsyncFrameSet",
@@ -248,6 +334,25 @@ const KNOWN: [&str; 73] = [
     "__ttUptime",
     "__ttWrite",
     "log",
+    // results of calls that were noted when they started
+    "__ttAsyncProcessOutput",
+    "__ttDatagramPayload",
+    "__ttFsCanWait",
+    "__ttFsWaitFinished",
+    "__ttFsWaitNext",
+    "__ttFsWaitResult",
+    // reached only by a worker, and starting one is a gap
+    "__ttThreadIsModule",
+    "__ttThreadLeave",
+    "__ttThreadPost",
+    "__ttThreadStop",
+    "__ttThreadTake",
+    "__ttWireClose",
+    "__ttWireClosed",
+    "__ttWirePair",
+    "__ttWirePost",
+    "__ttWireReturn",
+    "__ttWireTake",
 ];
 
 const VM: [&str; 6] = [
@@ -288,7 +393,7 @@ pub(crate) fn watched<'s>(
     }
     let name = v8::String::new(scope, name).expect("a short name");
     let data = v8::Array::new_with_elements(scope, &[native.into(), name.into()]);
-    v8::Function::builder(call_watched)
+    v8::Function::builder(crate::native_guard::guarded(call_watched))
         .data(data.into())
         .build(scope)
         .expect("a function of the running context")
@@ -304,16 +409,33 @@ fn call_watched(
     let native = v8::Local::<v8::Function>::try_from(native).expect("the native");
     let name = data.get_index(scope, 1).expect("its name");
     let way = way_of(&name.to_rust_string_lossy(scope));
-    let first = args.get(0).to_rust_string_lossy(scope);
-    let second = args.get(1).to_rust_string_lossy(scope);
+    let first = text_of(scope, args.get(0));
+    // (it can be the whole content of a file, which says nothing here)
+    let second = match way {
+        Some(
+            Way::Stat | Way::Open | Way::DescriptorOperation | Way::Copy | Way::Move | Way::Link,
+        ) => text_of(scope, args.get(1)),
+        _ => String::new(),
+    };
     before(way, &first, &second);
     let list: Vec<_> = (0..args.length()).map(|i| args.get(i)).collect();
     let made = native.call(scope, args.this().into(), &list);
-    let text = made.map(|made| made.to_rust_string_lossy(scope));
-    after(way, &first, text.as_deref());
+    if matches!(way, Some(Way::Open | Way::NewFolder)) {
+        let text = made.map(|made| text_of(scope, made));
+        after(way, &first, text.as_deref());
+    }
     if let Some(made) = made {
         rv.set(made);
     }
+}
+
+/// An argument as text. A list is text too, so a file name that is none makes it incomplete.
+fn text_of(scope: &mut v8::PinScope, value: v8::Local<v8::Value>) -> String {
+    let path = crate::fs_path::plain(scope, value);
+    path.into_os_string().into_string().unwrap_or_else(|name| {
+        incomplete(NAMES);
+        name.to_string_lossy().into_owned()
+    })
 }
 
 fn before(way: Option<Way>, first: &str, second: &str) {
@@ -322,6 +444,7 @@ fn before(way: Option<Way>, first: &str, second: &str) {
         None => incomplete("uses a function that is not recorded yet"),
         Some(Way::Out(reason)) => incomplete(reason),
         Some(Way::Operation(reason)) => operation(reason, first),
+        Some(Way::Only(operation, reason)) if first == operation => incomplete(reason),
         Some(Way::Read) => read(path),
         Some(Way::Open) => open(path, second),
         Some(way) => before_look_or_change(way, path, second),
@@ -331,6 +454,8 @@ fn before(way: Option<Way>, first: &str, second: &str) {
 fn before_look_or_change(way: Way, path: &Path, second: &str) {
     match way {
         Way::Metadata => metadata(path, is_missing(path)),
+        Way::Enter if is_missing(path) => read(path),
+        Way::Enter => incomplete(METADATA),
         Way::Stat if second != "true" => metadata(path, is_missing(path)),
         Way::Stat | Way::LinkMetadata => metadata(path, is_absent(path)),
         _ => before_change(way, path, second),
@@ -345,6 +470,7 @@ fn before_change(way: Way, path: &Path, second: &str) {
         Way::Copy => {
             read(path);
             change(Path::new(second));
+            COPIED.set(COPIED.get() || !is_own(path));
         }
         Way::Move => {
             change(path);
@@ -500,6 +626,8 @@ fn read(path: &Path) {
 fn metadata(path: &Path, missing: bool) {
     if missing {
         read(path);
+    } else if COPIED.get() {
+        incomplete(METADATA); // a copy has the times and the mode of its source
     } else {
         unless_own(path, METADATA);
     }
@@ -658,10 +786,7 @@ impl Report {
         let target = PathBuf::from(std::env::var_os(TARGET)?);
         std::env::remove_var(TARGET);
         TRACING.store(true, Ordering::Relaxed);
-        // a run that crashes must not leave the previous run's list behind
-        if is_list(&target) {
-            let _ = std::fs::remove_file(destination(&target));
-        }
+        forget(&target);
         let root = std::env::var_os("TURBO_RUN_HISTORY_ROOT").map(PathBuf::from);
         Some(Report::new(target, root.unwrap_or_default()))
     }
@@ -823,7 +948,6 @@ impl Report {
         let modules: Vec<_> = modules
             .filter(|p| p.is_absolute() && is_script(p))
             .collect();
-        self.check_bundles(test, &modules);
         for path in self.reached(modules) {
             self.add_scanned(test, &path, deps);
         }
@@ -860,36 +984,6 @@ impl Report {
             reached.push(path);
         }
         reached
-    }
-
-    /// The list must describe what ran: a bundle older than a file it was made of ran the
-    /// file's previous content.
-    fn check_bundles(&mut self, test: &mut Test, modules: &[PathBuf]) {
-        let bundles = BUNDLES
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let bundles: Vec<_> = modules
-            .iter()
-            .filter_map(|path| Some((path.clone(), *bundles.get(path)?)))
-            .collect();
-        for (path, made) in bundles {
-            // a bundle outside a package also holds what its aliases lead to
-            let inside = if in_node_modules(&path) {
-                self.reached(vec![path])
-            } else {
-                modules.to_vec()
-            };
-            if inside.iter().any(|path| self.is_newer(path, made)) {
-                test.gap("a cached bundle is older than a file in it");
-            }
-        }
-    }
-
-    fn is_newer(&mut self, path: &Path, made: u128) -> bool {
-        let probed = &self.scan(path).probed;
-        std::iter::once(path)
-            .chain(probed.iter().map(PathBuf::as_path))
-            .any(|path| last_change(path) >= made)
     }
 
     /// The configuration files between the root and the test and beside its modules.
@@ -994,24 +1088,9 @@ fn scan(path: &Path, imports: &crate::bundler::RelativeImports) -> Scanned {
     }
 }
 
-/// When `path` last changed, or for a missing one the folder it would be in.
-fn last_change(path: &Path) -> u128 {
-    let meta = path.ancestors().find_map(|p| std::fs::metadata(p).ok());
-    meta.map_or(0, |meta| {
-        let modified = meta.modified().map_or(0, nanos);
-        // a package installed over another keeps the times of its archive
-        #[cfg(unix)]
-        let modified = {
-            use std::os::unix::fs::MetadataExt;
-            let changed = meta.ctime() as i128 * 1_000_000_000 + meta.ctime_nsec() as i128;
-            modified.max(changed.max(0) as u128)
-        };
-        modified
-    })
-}
-
 fn source_gap(path: &Path, text: &str) -> Option<&'static str> {
-    if !in_node_modules(path) && text.contains("import.meta.glob") {
+    // (as the runner looks for it: `(import.meta as any).glob` counts too)
+    if !in_node_modules(path) && text.contains("import.meta") && text.contains("glob") {
         return Some("expands import.meta.glob");
     }
     let vue = path.extension().is_some_and(|ext| ext == "vue");
@@ -1050,7 +1129,8 @@ fn partial_reasons(test: &mut Test, file: &Path, result: &FileResult) {
         (
             std::env::var_os("TURBO_EVALUATED_MAPPER").is_some()
                 || crate::plugin_transforms::vite_enabled()
-                || crate::resolved_config::active().is_some(),
+                || crate::resolved_config::active().is_some()
+                || crate::resolved_config::was_asked(),
             "the config file was run to read it",
         ),
     ] {
@@ -1093,6 +1173,13 @@ fn is_list(path: &Path) -> bool {
     let text = std::fs::read_to_string(path).unwrap_or_default();
     let list: Value = serde_json::from_str(&text).unwrap_or_default();
     list["version"].is_u64() && list["root"].is_string() && list["tests"].is_array()
+}
+
+/// Remove the list of an earlier run: one that crashes must not leave it behind.
+pub(crate) fn forget(target: &Path) {
+    if is_list(target) {
+        let _ = std::fs::remove_file(destination(target));
+    }
 }
 
 /// The list of a run that had no test file to run. Returns the exit code.

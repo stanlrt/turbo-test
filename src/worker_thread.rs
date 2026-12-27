@@ -589,6 +589,7 @@ fn native_start(
     mut rv: v8::ReturnValue,
 ) {
     let heap_mb = args.get(0).uint32_value(scope).filter(|mb| *mb > 0);
+    crate::run_history::capture_unseen();
     let link = Arc::new(Link::default());
     link.to_creator.received_here();
     let (theirs, zone) = (link.clone(), crate::time_zone::own());

@@ -2466,6 +2466,9 @@ pub struct Plan {
 /// exits the process for the terminal cases. `raw` is argv WITHOUT the program name.
 pub fn prepare(raw: Vec<String>) -> Vec<String> {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    if let Some(list) = named_value(&canonical_argv(&raw), &["--deps-json"]) {
+        crate::deps_json::forget(&cwd.join(list));
+    }
     let t_host = crate::perf_profile::start();
     ask_vitest::read_config(&raw, &cwd);
     crate::perf_profile::stop(t_host, &crate::perf_profile::HOST_START, 0);

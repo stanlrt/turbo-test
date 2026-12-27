@@ -809,10 +809,6 @@ pub fn execute_file(engine: &Engine, file: &Path) -> FileOutcome {
     // only hide what vitest shows. Any other result may be a reuse artifact (a module left
     // half-linked by an earlier file, a stale DOM wrapper, the accumulated heap): one run on a
     // fresh isolate, whose result is authoritative.
-    if (engine.reuse_enabled)() {
-        // a module an earlier file loaded is not loaded again, so its reads are not seen
-        crate::deps_json::incomplete("shares modules with other test files");
-    }
     if (engine.reuse_enabled)() && !reuse_result_is_final(&r) {
         // fresh is the source of truth — adopt it (even if it also fails: that's real).
         return retry_best(false, || (engine.run_fresh)(file));
@@ -2624,6 +2620,12 @@ fn execute_project(
     if let Some(code) = run_jest_global_script(&mut globals, "globalSetup") {
         return Err(code);
     }
+    if let Some(resolved) = crate::resolved_config::active() {
+        resolved.capture_configs();
+        if resolved.global_setup {
+            crate::deps_json::incomplete(GLOBAL_SCRIPT);
+        }
+    }
     if let Err(error) = crate::vite_host::global_setup(files) {
         write_stderr(&format!("turbo-test: {error}\n"));
         let _ = crate::vite_host::global_teardown();
@@ -2659,7 +2661,9 @@ fn note_list_gaps(opts: &Options, results: &mut [FileResult], vite_failed: bool)
     if vite_failed {
         crate::deps_json::mark_all(results, "the Vite module graph is not known");
     }
-    let failed: usize = results.iter().map(|result| result.failed as usize).sum();
+    // (a file that did not load counts as one failure, as where the run stops)
+    let failures = |result: &FileResult| result.failed.max(u32::from(result.failed_file)) as usize;
+    let failed: usize = results.iter().map(failures).sum();
     if opts.bail > 0 && failed >= opts.bail {
         crate::deps_json::mark_all(results, "the run stopped early (--bail)");
     }
@@ -2739,7 +2743,7 @@ fn loaded_vite_entries(
     results: &[FileResult],
 ) -> (Vec<PathBuf>, HashMap<String, Vec<PathBuf>>) {
     let mut tests = Vec::new();
-    let mut loaded = HashMap::new();
+    let mut loaded: HashMap<String, Vec<PathBuf>> = HashMap::new();
     for result in results {
         let (Some(file), Some(deps)) = (files.get(result.idx), &result.dependencies) else {
             continue;
@@ -2748,9 +2752,10 @@ fn loaded_vite_entries(
         let entries = deps
             .keys()
             .map(PathBuf::from)
-            .filter(|path| is_vite_source(path))
-            .collect();
-        loaded.insert(file.to_string_lossy().into_owned(), entries);
+            .filter(|path| is_vite_source(path));
+        // (a file of several projects has loaded what it did in each of them)
+        let name = file.to_string_lossy().into_owned();
+        loaded.entry(name).or_default().extend(entries);
         tests.push(file);
     }
     (tests, loaded)

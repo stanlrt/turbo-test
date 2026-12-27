@@ -357,7 +357,7 @@ fn a_package_file_of_any_name_is_followed_with_what_was_tried_before_it() {
 }
 
 #[test]
-fn a_bundle_older_than_a_file_in_it_makes_the_list_incomplete() {
+fn a_bundle_is_made_again_when_a_file_in_it_changes() {
     let p = project("deps-stale-bundle");
     p.file(
         "node_modules/kit/package.json",
@@ -372,8 +372,8 @@ fn a_bundle_older_than_a_file_in_it_makes_the_list_incomplete() {
         "the bundle is still current"
     );
     p.file("node_modules/kit/z.js", "exports.x = 5;");
-    let reasons = why(&p, source, &[]);
-    assert_eq!(reasons, ["a cached bundle is older than a file in it"]);
+    let changed = whole(&p, &source.replace("toBe(1)", "toBe(5)"));
+    assert_eq!(changed["result"], "passed", "{changed}");
 }
 
 #[test]

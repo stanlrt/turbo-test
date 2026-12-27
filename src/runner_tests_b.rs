@@ -2259,8 +2259,20 @@ fn every_native_has_a_meaning_for_the_dependency_list() {
     assert!(bound.contains(&"__ttTcp"), "{bound:?}");
     assert!(bound.contains(&"__ttFastRead"), "{bound:?}");
     // the ones bound only with a feature or a switch
-    let source = include_str!("runner.rs").split("bind_fn(").skip(1);
-    let named = source.filter_map(|call| call.split(';').next()?.split('"').nth(1));
+    let sources = [
+        include_str!("runner.rs"),
+        include_str!("fs_path.rs"),
+        include_str!("module_hooks.rs"),
+        include_str!("process_facts.rs"),
+        include_str!("stdin_compat.rs"),
+        include_str!("tty_compat.rs"),
+        include_str!("vite_modules.rs"),
+        include_str!("worker_thread.rs"),
+    ];
+    let calls = sources
+        .iter()
+        .flat_map(|source| source.split("bind_fn(").skip(1));
+    let named = calls.filter_map(|call| call.split(';').next()?.split('"').nth(1));
     let missing: Vec<&str> = bound
         .into_iter()
         .chain(named)

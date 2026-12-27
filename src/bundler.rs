@@ -181,7 +181,8 @@ impl RelativeImports {
         for (spec, resolver) in specs.flat_map(|spec| self.0.iter().map(move |r| (spec, r))) {
             let mut looked = oxc_resolver::ResolveContext::default();
             let found = resolver.resolve_with_context(folder, spec, None, &mut looked);
-            files.extend(found.ok().map(|found| found.full_path()));
+            // (without a query: the file on the disk)
+            files.extend(found.ok().map(|found| found.path().to_path_buf()));
             probed.extend(looked.missing_dependencies);
             probed.extend(looked.file_dependencies);
         }

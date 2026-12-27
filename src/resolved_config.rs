@@ -215,6 +215,17 @@ pub fn adopt(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+static ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The project's Vitest is asked for the config. What it answers, also that it cannot, depends on code.
+pub fn asking() {
+    ASKED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn was_asked() -> bool {
+    ASKED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Whether the run has a resolved config that it asked for by itself, or none.
 pub fn is_plain_run() -> bool {
     active().is_none_or(|resolved| resolved.is_automatic)
@@ -226,6 +237,15 @@ pub fn active() -> Option<&'static Resolved> {
 }
 
 impl Resolved {
+    /// Record the config file of every project, whatever its name and folder, as an input of the run.
+    pub fn capture_configs(&self) {
+        let files = self.projects.iter();
+        let files = files.filter_map(|project| project.raw["configFile"].as_str());
+        for file in files.collect::<std::collections::BTreeSet<_>>() {
+            crate::run_history::capture_with_imports(Path::new(file));
+        }
+    }
+
     pub fn projects_of(&self, file: &Path) -> &[usize] {
         let projects = self.by_file.get(file);
         let projects = projects.or_else(|| self.by_file.get(&canonical(file)));

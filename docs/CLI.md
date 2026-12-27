@@ -214,7 +214,6 @@ A list is incomplete when
   with comments and trailing commas, or a dependency could not be read or changed during the run;
 - a module uses `import.meta.glob`, or a Vue component keeps a block in another file
   (`<script src>`);
-- a package file, or the folder it is in, is newer than the cached bundle the package ran from;
 - the run has a global setup or teardown, shares modules between files (`isolate: false`), has no
   Vite module graph, or ran the config file to read it: the project's own Vitest does for a
   config that is no literal ([Configuration](CONFIGURATION.md#config)), and so do
