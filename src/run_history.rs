@@ -281,7 +281,14 @@ pub(crate) fn capture_unseen() {
 
 /// The files that configure a run, in any folder at or above a test.
 pub(crate) fn config_names() -> impl Iterator<Item = &'static str> {
-    const OTHERS: [&str; 7] = [
+    const OTHERS: [&str; 14] = [
+        "vitest.workspace.ts",
+        "vitest.workspace.mts",
+        "vitest.workspace.cts",
+        "vitest.workspace.js",
+        "vitest.workspace.mjs",
+        "vitest.workspace.cjs",
+        "vitest.workspace.json",
         "jest.config.js",
         "jest.config.cjs",
         "jest.config.mjs",
@@ -316,9 +323,14 @@ pub fn capture_project_inputs(root: &Path) {
 fn capture_config(path: &Path, name: &str) {
     capture(path);
     if path.is_file()
-        && ["vitest.config.", "vite.config.", "jest.config."]
-            .iter()
-            .any(|prefix| name.starts_with(prefix))
+        && [
+            "vitest.config.",
+            "vitest.workspace.",
+            "vite.config.",
+            "jest.config.",
+        ]
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
     {
         capture_with_imports(path);
     }
@@ -334,6 +346,20 @@ pub fn static_imports(
     let imports = crate::graph::transitive_imports(file, memo);
     SCANNING.set(false);
     imports
+}
+
+/// A config that Vitest has loaded, with its imports. A name in its text that cannot be resolved is
+/// none that it needed.
+pub(crate) fn capture_loaded_config(path: &Path) {
+    if !enabled() {
+        return;
+    }
+    let ((), inputs) = recorded(|| capture_with_imports(path));
+    for (key, state) in inputs {
+        if key != UNRESOLVED {
+            mark(key, || state);
+        }
+    }
 }
 
 pub fn capture_with_imports(path: &Path) {

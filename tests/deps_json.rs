@@ -220,6 +220,7 @@ fn files_read_through_fs_are_dependencies() {
     assert_eq!(test["complete"], true, "{}", test["why"]);
     assert_eq!(kind(test, "data.txt"), "file");
     assert_eq!(kind(test, "absent.txt"), "missing");
+    assert_eq!(kind(test, "vitest.workspace.ts"), "missing");
     assert_eq!(kind(test, "__snapshots__/a.test.js.snap"), "missing");
     assert!(
         !test["deps"].to_string().contains("own-"),
@@ -539,6 +540,14 @@ fn a_partial_run_makes_the_list_incomplete() {
     let only = "only the tests marked with .only ran";
     assert_eq!(
         why(&p, "test.only('one', () => {});", &["--allowOnly"]),
+        [only]
+    );
+    assert_eq!(
+        why(
+            &p,
+            "test('one', { only: true }, () => {});",
+            &["--allowOnly"]
+        ),
         [only]
     );
     let retried = "let n = 0; test('one', () => expect(++n).toBe(2));";

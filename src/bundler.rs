@@ -165,6 +165,8 @@ impl RelativeImports {
         let extensions = [".tsx", ".ts", ".jsx", ".js", ".css", ".json"];
         let esbuild = oxc_resolver::ResolveOptions {
             extensions: extensions.map(String::from).to_vec(),
+            // (it bundles for the browser)
+            alias_fields: vec![vec!["browser".into()]],
             ..make_resolver().options().clone()
         };
         Self([make_resolver(), oxc_resolver::Resolver::new(esbuild)])

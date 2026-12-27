@@ -242,7 +242,7 @@ impl Resolved {
         let files = self.projects.iter();
         let files = files.filter_map(|project| project.raw["configFile"].as_str());
         for file in files.collect::<std::collections::BTreeSet<_>>() {
-            crate::run_history::capture_with_imports(Path::new(file));
+            crate::run_history::capture_loaded_config(Path::new(file));
         }
     }
 

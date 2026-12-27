@@ -1117,14 +1117,17 @@ fn source_gap(path: &Path, text: &str) -> Option<&'static str> {
     (vue && blocks.into_iter().any(external)).then_some("a component keeps a block in another file")
 }
 
-/// Whether `source` may mark tests with `.only`, `fit` or `fdescribe`.
+/// Whether `source` may mark tests with `.only`, the option `only`, `fit` or `fdescribe`.
 fn uses_only(source: &str) -> bool {
     let word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$' | '.');
     let focused = |call: &str| {
         let mut calls = source.match_indices(call);
         calls.any(|(at, _)| !source[..at].ends_with(word))
     };
-    run_history::mentions_only(source) || focused("fit(") || focused("fdescribe(")
+    run_history::mentions_only(source)
+        || focused("fit(")
+        || focused("fdescribe(")
+        || focused("only:")
 }
 
 /// Why a file that ran did not run all of its tests, once.

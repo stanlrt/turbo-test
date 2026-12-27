@@ -257,3 +257,18 @@ fn a_file_changed_since_the_run_began_is_a_gap() {
     assert_eq!(test.deps["alias.js"].kind, "module");
     assert!(test.why.contains("a file changed during the run"));
 }
+
+#[test]
+fn a_word_in_a_loaded_config_is_no_missing_import() {
+    let folder = Folder::new("loaded-config");
+    let shared = folder.file("shared.ts", "export default {};");
+    let text =
+        "// adapted from 'no-such-package'\nimport shared from './shared';\nexport default shared;";
+    let config = folder.file("unit.config.ts", text);
+    let capture = || run_history::capture_loaded_config(&config);
+    let ((), inputs) = run_history::recorded(capture);
+    assert!(!inputs.contains_key(UNRESOLVED), "{inputs:?}");
+    for file in [&config, &shared] {
+        assert!(inputs.contains_key(&key(file)), "{inputs:?}");
+    }
+}

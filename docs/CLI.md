@@ -147,7 +147,9 @@ current dependency metadata. History lives in `node_modules/.cache/turbo-test` u
 project root (`--root`, or the current directory).
 When both flags are supplied, the last-run provider is used, as in Vitest.
 Arbitrary files read directly through filesystem APIs are not tracked unless they are also
-imports or registered Vite watch files.
+imports or registered Vite watch files. A test file that starts a
+`worker_threads.Worker` on a thread of the test process always runs again: what such a worker loads
+is not recorded.
 
 For Vite configurations that can contain plugins, affected-test selection also invokes the
 project's installed Vite in a short-lived Node process to collect files registered through
