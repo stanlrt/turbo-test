@@ -83,6 +83,10 @@ All notable changes to `@miaskiewicz/turbo-test`. Format based on
 
 ### Fixed
 
+- With environment `jsdom`, what Node gives as a URL, such as that of `pathToFileURL`, is an `instanceof URL`, as in Vitest.
+  Packages that check it, such as `sass` for the URLs of an importer, refused it.
+- An error that holds a large graph of objects, such as one of `sass`, is reported. Printing it took all memory, and the
+  whole file failed with "JavaScript heap out of memory".
 - `fs.promises.readdir` with `recursive` and `withFileTypes` does not go into links to folders before
   `--node-features 26`, as in Node. The other forms do.
 - The end of a socket or of a child's `stdin`, and what was written to a child just before, goes out before the next

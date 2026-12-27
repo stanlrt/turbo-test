@@ -11141,6 +11141,43 @@ function __errorInfoCause(e, obj) {
 function __errorInfoStackField(ser) {
   return typeof ser.stack === 'string' ? ser.stack : '';
 }
+// An error can hold all of a program (one of sass has its syntax tree and the caches), and what is
+// shared in it is printed at every place that leads to it. As in Vitest it is shown less deep then.
+const __INSPECT_ROOM = 1e6;
+function __notShown(v) {
+  if (typeof v === 'string') return v.length > 1000 ? `${v.slice(0, 1000)}…` : v;
+  if (v === null || typeof v !== 'object') return v;
+  const text = Array.isArray(v) ? '[Array]' : '[Object]';
+  return { inspect: () => text };
+}
+// a copy of `v` that is `depth` deep; undefined when its text takes more than `room.left` characters
+function __cutBelow(v, depth, room, above = new Map()) {
+  room.left -= typeof v === 'string' ? v.length + 2 : 8;
+  if (v === null || typeof v !== 'object' || room.left < 0) return v;
+  if (above.has(v)) return above.get(v);
+  if (depth === 0) return __notShown(v);
+  const copy = Array.isArray(v) ? new Array(v.length) : {};
+  above.set(v, copy);
+  for (const key of Object.keys(v)) {
+    if (room.left < 0) break;
+    room.left -= key.length;
+    copy[key] = __cutBelow(v[key], depth - 1, room, above);
+  }
+  above.delete(v);
+  return copy;
+}
+function __inspectBounded(props) {
+  for (const depth of [Infinity, 10, 5, 2, 1]) {
+    const room = { left: __INSPECT_ROOM };
+    try {
+      const cut = __cutBelow(props, depth, room);
+      if (room.left >= 0) return __inspect(cut);
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error; // (deeper than the stack)
+    }
+  }
+  return __inspect(Object.fromEntries(Object.keys(props).slice(0, 1000).map((key) => [key, __notShown(props[key])])));
+}
 function __errorInfo(e) {
   const ser = __serializeError(e);
   const obj = e !== null && typeof e === 'object';
@@ -11152,7 +11189,7 @@ function __errorInfo(e) {
     stack: __errorInfoStackField(ser),
     cause: __errorInfoCause(e, obj),
     inspected: __errorInfoInspected(e, ser),
-    properties: props === null ? null : __inspect(props),
+    properties: props === null ? null : __inspectBounded(props),
     rollup: __errorRollup(obj ? e.__vitest_rollup_error__ : undefined),
   };
 }
@@ -12627,6 +12664,18 @@ function __keepBlobUrls(URL) {
   const { createObjectURL, revokeObjectURL } = __nodeURL;
   Object.assign(URL, { createObjectURL, revokeObjectURL });
 }
+// As in Vitest, whose jsdom window has a subclass of Node's URL (that of happy-dom has not): what Node gives, such as pathToFileURL's, is
+// a URL to the test and to the packages that it loads.
+function __takeNodeUrls(URL) {
+  if (typeof URL !== 'function' || URL === __nodeURL || Object.hasOwn(URL, Symbol.hasInstance)) return;
+  const isOwn = Function.prototype[Symbol.hasInstance];
+  Object.defineProperty(URL, Symbol.hasInstance, {
+    // (a subclass inherits this, and takes only its own)
+    value(object) { return isOwn.call(this, object) || (this === URL && globalThis.__ttEnvName !== 'happy-dom' && object instanceof __nodeURL); },
+    writable: true,
+    configurable: true,
+  });
+}
 globalThis.__ttInstallWindowMembers = () => {
   const w = globalThis.window;
   if (!w || typeof w !== 'object' && typeof w !== 'function') return;
@@ -12634,6 +12683,7 @@ globalThis.__ttInstallWindowMembers = () => {
   __reportObserverErrors(w);
   __installPageAddress(w);
   __keepBlobUrls(w.URL);
+  __takeNodeUrls(w.URL);
   const def = (name, fn) => {
     if (typeof w[name] === 'function') return;
     Object.defineProperty(fn, 'name', { value: name });
