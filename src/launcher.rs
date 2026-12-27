@@ -2045,7 +2045,15 @@ const BOOLEAN_FLAGS: &[&str] = &[
 ];
 
 /// Flags that need a value: the runner's `VALUE_FLAGS` except `--bail`, and the launcher's.
-const LAUNCHER_VALUE_FLAGS: &[&str] = &["-c", "--config", "-r", "--root", "--dir", "--environment"];
+const LAUNCHER_VALUE_FLAGS: &[&str] = &[
+    "-c",
+    "--config",
+    "-r",
+    "--root",
+    "--dir",
+    "--environment",
+    "--deps-json",
+];
 
 /// Flags whose value is optional (a following non-flag token is taken as it).
 const OPTIONAL_VALUE_FLAGS: &[&str] = &["--bail", "--changed"];
