@@ -7,6 +7,9 @@ All notable changes to `@miaskiewicz/turbo-test`. Format based on
 
 ### Added
 
+- `--deps-json <file>` writes what each test file that ran depends on, with the hash of every file, as versioned JSON for
+  other programs, such as a CI job that runs only affected tests. [CLI](docs/CLI.md#--deps-json-file) has the format, and
+  when a list says that it is not complete.
 - With `--node-features 24`, what Node 24 does with keys: the callback of `crypto.diffieHellman` and encoded keys as its
   arguments, the `context` of an Ed25519 signature, and its checks of JWK and of points of small order.
 - `pauseOnConnect` of `net.createServer`, and a socket or a pipe of another child in the `stdio` of `spawn` (Unix).

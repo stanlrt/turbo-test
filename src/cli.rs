@@ -809,6 +809,10 @@ pub fn execute_file(engine: &Engine, file: &Path) -> FileOutcome {
     // only hide what vitest shows. Any other result may be a reuse artifact (a module left
     // half-linked by an earlier file, a stale DOM wrapper, the accumulated heap): one run on a
     // fresh isolate, whose result is authoritative.
+    if (engine.reuse_enabled)() {
+        // a module an earlier file loaded is not loaded again, so its reads are not seen
+        crate::deps_json::incomplete("shares modules with other test files");
+    }
     if (engine.reuse_enabled)() && !reuse_result_is_final(&r) {
         // fresh is the source of truth — adopt it (even if it also fails: that's real).
         return retry_best(false, || (engine.run_fresh)(file));
@@ -842,6 +846,7 @@ fn retry_best(first: bool, mut attempt: impl FnMut() -> FileOutcome) -> FileOutc
     let mut tries = 0;
     while looks_transient(&r) && tries < 2 {
         tries += 1;
+        crate::deps_json::incomplete("the file was run again");
         let (r2, thrown2) = attempt();
         if score(&r2) > score(&r) {
             (r, thrown) = (r2, thrown2);
@@ -2483,10 +2488,12 @@ pub fn run(mut opts: Options) -> i32 {
         eprintln!("turbo-test: {error}");
         return 2;
     }
-    run_prepared(opts)
+    let mut list = crate::deps_json::Report::requested();
+    let code = run_prepared(opts, list.as_mut());
+    code.max(list.map_or(0, |list| list.write()))
 }
 
-fn run_prepared(opts: Options) -> i32 {
+fn run_prepared(opts: Options, list: Option<&mut crate::deps_json::Report>) -> i32 {
     if let Some(code) = apply_cli_prelude(&opts) {
         return code;
     }
@@ -2560,6 +2567,9 @@ fn run_prepared(opts: Options) -> i32 {
             return code;
         }
     };
+    if let Some(list) = list {
+        list.add(&files, &res);
+    }
     let wall_ms = wall.elapsed().as_secs_f64() * 1000.0;
     if let Some(live) = live {
         live.finish();
@@ -2640,7 +2650,19 @@ fn execute_project(
         vite_failed || teardown_failed,
     );
     drop(globals);
+    note_list_gaps(opts, &mut res, vite_failed);
     Ok((res, teardown_failed))
+}
+
+/// What a whole run leaves out of its `--deps-json` list.
+fn note_list_gaps(opts: &Options, results: &mut [FileResult], vite_failed: bool) {
+    if vite_failed {
+        crate::deps_json::mark_all(results, "the Vite module graph is not known");
+    }
+    let failed: usize = results.iter().map(|result| result.failed as usize).sum();
+    if opts.bail > 0 && failed >= opts.bail {
+        crate::deps_json::mark_all(results, "the run stopped early (--bail)");
+    }
 }
 
 fn unhandled_exit_code(opts: &Options, files: &[PathBuf], has_errors: bool) -> i32 {
@@ -2701,7 +2723,12 @@ fn collect_vite_inputs(
             )
         }
         Err(error) => {
-            eprintln!("turbo-test: --since-last-run: {error}; affected tests will rerun until the graph is available.");
+            if std::env::var_os("TURBO_RUN_HISTORY").is_some() {
+                eprintln!("turbo-test: --since-last-run: {error}; affected tests will rerun until the graph is available.");
+            }
+            if crate::deps_json::tracing() {
+                eprintln!("turbo-test: --deps-json: {error}; the lists are marked as incomplete.");
+            }
             (HashMap::new(), true)
         }
     }
@@ -2767,6 +2794,18 @@ fn merge_run_inputs(
     }
 }
 
+/// Whether a name pattern or a tags filter (from the flag, or the config) selects a subset of each
+/// file, so that the run is not a full record of it.
+pub(crate) fn is_partial_run() -> bool {
+    [NAME_ENV, TAGS_FILTER_ENV]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some())
+        || crate::resolved_config::active().is_some_and(|resolved| {
+            let mut projects = resolved.projects.iter();
+            projects.any(|project| project.raw["testNamePattern"].is_object())
+        })
+}
+
 fn record_run_dependencies(
     root: &Path,
     files: &[PathBuf],
@@ -2777,23 +2816,21 @@ fn record_run_dependencies(
     if let Some(global) = global {
         for result in results.iter_mut() {
             if let Some(deps) = &mut result.dependencies {
+                crate::deps_json::mark_configs(deps, &global);
                 for (path, hash) in &global {
                     deps.entry(path.clone()).or_insert_with(|| hash.clone());
                 }
             }
         }
     }
-    // a name pattern or a tags filter (from the flag, or the config) selects a
-    // subset of each file, so the run is not a full record of it
-    let partial = [NAME_ENV, TAGS_FILTER_ENV]
-        .iter()
-        .any(|name| std::env::var_os(name).is_some())
-        || crate::resolved_config::active().is_some_and(|resolved| {
-            let mut projects = resolved.projects.iter();
-            projects.any(|project| project.raw["testNamePattern"].is_object())
-        });
-    crate::run_history::record(root, files, results, partial, graph_failed);
+    let partial = is_partial_run();
+    if std::env::var_os("TURBO_RUN_HISTORY").is_some() {
+        crate::run_history::record(root, files, results, partial, graph_failed);
+    }
 }
+
+/// Its process outlives a file, and what it starts or provides is not a file.
+const GLOBAL_SCRIPT: &str = "runs a global setup or teardown";
 
 /// Run a jest `globalSetup` or `globalTeardown` script if configured.
 /// Returns `Some(1)` when the script fails (for globalSetup: abort the run).
@@ -2809,6 +2846,7 @@ fn run_jest_global_script(globals: &mut Option<runner::JestGlobalRealm>, key: &s
         scripts.teardown
     };
     let path = path?;
+    crate::deps_json::incomplete(GLOBAL_SCRIPT);
     let realm = globals.get_or_insert_with(runner::JestGlobalRealm::default);
     if let Err(e) = realm.run(&path, &scripts.root_dir) {
         eprintln!("{key} failed: {e}");
@@ -2826,6 +2864,7 @@ fn run_vitest_global_script(
     if paths.is_empty() {
         return None;
     }
+    crate::deps_json::incomplete(GLOBAL_SCRIPT);
     let realm = globals.get_or_insert_with(runner::JestGlobalRealm::default);
     let result = if key == "globalSetup" {
         paths

@@ -1900,6 +1900,8 @@ struct Opts {
     /// `Some("true")` for bare `--changed`, `Some(<ref>)` for `--changed <ref>`, `None` if absent.
     changed: Option<String>,
     since_last_run: bool,
+    /// `--deps-json <file>`; empty when the file name is missing.
+    deps_json: Option<String>,
     isolate: Option<bool>,
     /// `--globals` wins over an explicit `globals: false`.
     globals: bool,
@@ -1968,6 +1970,7 @@ Options:
                                       --coverage-per-file, --coverage-all)
   --changed [since]                   Run tests affected by changes since a git ref
   --since-last-run                    Run test files changed since their last run
+  --deps-json <file>                  Write what each test file that ran depends on, as JSON
   --dangerouslyIgnoreUnhandledErrors  Keep run error diagnostics without failing the exit code
   --passWithNoTests                   Pass when no tests are found
   --isolate / --no-isolate            Run every file on a fresh isolate (default) or reuse isolates
@@ -2471,8 +2474,7 @@ pub fn prepare(raw: Vec<String>) -> Vec<String> {
     crate::perf_profile::stop(t_plan, &crate::perf_profile::LAUNCHER_PLAN, 0);
     if let Err(error) = crate::runner::configure_run_config(&plan.env) {
         eprintln!("turbo-test: {error}");
-        crate::vite_host::shutdown();
-        std::process::exit(1);
+        exit_without_run(&plan.env, 1);
     }
     for (k, v) in &plan.env {
         std::env::set_var(k, v);
@@ -2482,10 +2484,7 @@ pub fn prepare(raw: Vec<String>) -> Vec<String> {
     }
     match plan.outcome {
         Ok(argv) => argv,
-        Err(code) => {
-            crate::vite_host::shutdown();
-            std::process::exit(code)
-        }
+        Err(code) => exit_without_run(&plan.env, code),
     }
 }
 
@@ -2642,6 +2641,17 @@ fn check_resolved_environments(
     Ok(())
 }
 
+/// End a run that has no test file to run; `--deps-json` then writes an empty list.
+fn exit_without_run(env: &[(&'static str, String)], code: i32) -> ! {
+    let value = |name: &str| env.iter().find(|(k, _)| *k == name).map(|(_, v)| v);
+    let root = value("TURBO_RUN_HISTORY_ROOT").map_or("", String::as_str);
+    let written = value(crate::deps_json::TARGET).map_or(0, |target| {
+        crate::deps_json::write_empty(Path::new(target), Path::new(root))
+    });
+    crate::vite_host::shutdown();
+    std::process::exit(code.max(written))
+}
+
 fn forced_config_error(path: Option<&Path>) -> Option<String> {
     let path = path?;
     std::fs::read_to_string(path)
@@ -2680,6 +2690,7 @@ pub fn plan(raw: Vec<String>, proc_cwd: &Path) -> Plan {
         environment: None,
         changed: None,
         since_last_run: false,
+        deps_json: None,
         isolate: None,
         globals: false,
         pass_with_no_tests: false,
@@ -2707,6 +2718,22 @@ pub fn plan(raw: Vec<String>, proc_cwd: &Path) -> Plan {
     )
 }
 
+/// What must hold before the config is read and any test file is looked for. An error (an option
+/// without its value, a config that cannot be read) ends the run.
+fn plan_env(
+    opts: &Opts,
+    proc_cwd: &Path,
+    cwd: &Path,
+    forced: Option<&Path>,
+    env: &mut Vec<(&'static str, String)>,
+) -> Result<(), String> {
+    request_deps_json(opts, proc_cwd, cwd, forced, env)?;
+    if let Some(error) = forced_config_error(forced) {
+        return Err(error);
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn plan_files(
     opts: Opts,
@@ -2719,7 +2746,7 @@ fn plan_files(
     mut messages: Vec<String>,
     benchmark: bool,
 ) -> Plan {
-    if let Some(error) = forced_config_error(forced.as_deref()) {
+    if let Err(error) = plan_env(&opts, proc_cwd, &cwd, forced.as_deref(), &mut env) {
         return Plan {
             env,
             messages: vec![error],
@@ -2926,6 +2953,64 @@ fn filter_git_changes(
     keep_changed(since, cwd, proc_cwd, forced, files, messages)
 }
 
+/// The folder recorded dependencies belong to: `--root`, or the current directory.
+fn record_root(opts: &Opts, proc_cwd: &Path) -> PathBuf {
+    let root = opts.name_root.as_ref();
+    root.map_or_else(
+        || proc_cwd.to_path_buf(),
+        |root| absolute_in(proc_cwd, Path::new(root)),
+    )
+}
+
+/// Make the runner record what each test file depends on.
+fn record_dependencies(
+    opts: &Opts,
+    proc_cwd: &Path,
+    cwd: &Path,
+    forced: Option<&Path>,
+    env: &mut Vec<(&'static str, String)>,
+) {
+    let text = |path: &Path| path.to_string_lossy().into_owned();
+    if let Some(path) = forced {
+        env.push(("TURBO_TRACK_FORCED_CONFIG", text(path)));
+    }
+    if let Some(config) = crate::vite_watch::config(cwd, forced) {
+        env.push(("TURBO_VITE_WATCH_CONFIG", text(&config)));
+    }
+    env.push(("TURBO_RECORD_DEPENDENCIES", "1".into()));
+    let root = record_root(opts, proc_cwd);
+    env.push(("TURBO_RUN_HISTORY_ROOT", text(&root)));
+}
+
+/// `--deps-json <file>`: record dependencies, and tell the runner where to list them.
+fn request_deps_json(
+    opts: &Opts,
+    proc_cwd: &Path,
+    cwd: &Path,
+    forced: Option<&Path>,
+    env: &mut Vec<(&'static str, String)>,
+) -> Result<(), String> {
+    let Some(target) = &opts.deps_json else {
+        return Ok(());
+    };
+    if target.is_empty() {
+        return Err("turbo-test: --deps-json needs a file name".into());
+    }
+    let target = absolute_in(proc_cwd, Path::new(target));
+    if !crate::deps_json::is_replaceable(&target) {
+        return Err(format!(
+            "turbo-test: --deps-json: '{}' exists and is not a list from an earlier run; it is left as it is",
+            target.display()
+        ));
+    }
+    env.push((
+        crate::deps_json::TARGET,
+        target.to_string_lossy().into_owned(),
+    ));
+    record_dependencies(opts, proc_cwd, cwd, forced, env);
+    Ok(())
+}
+
 fn keep_since_last_run(
     opts: &Opts,
     cwd: &Path,
@@ -2945,28 +3030,11 @@ fn keep_since_last_run(
         messages.push("turbo-test: --since-last-run requires the test cache to be enabled.".into());
         return Some(1);
     }
-    if let Some(path) = forced {
-        env.push((
-            "TURBO_TRACK_FORCED_CONFIG",
-            path.to_string_lossy().into_owned(),
-        ));
+    if opts.deps_json.is_none() {
+        record_dependencies(opts, proc_cwd, cwd, forced, env);
     }
-    if let Some(config) = crate::vite_watch::config(cwd, forced) {
-        env.push((
-            "TURBO_VITE_WATCH_CONFIG",
-            config.to_string_lossy().into_owned(),
-        ));
-    }
-    env.push(("TURBO_RECORD_DEPENDENCIES", "1".into()));
-    let history_root = opts
-        .name_root
-        .as_ref()
-        .map(|root| absolute_in(proc_cwd, Path::new(root)))
-        .unwrap_or_else(|| proc_cwd.to_path_buf());
-    env.push((
-        "TURBO_RUN_HISTORY_ROOT",
-        history_root.to_string_lossy().into_owned(),
-    ));
+    env.push(("TURBO_RUN_HISTORY", "1".into()));
+    let history_root = record_root(opts, proc_cwd);
     let cache = crate::run_history::load(&history_root);
     files.retain(|file| crate::run_history::changed(&cache, &absolute_in(proc_cwd, file)));
     if files.is_empty() {
@@ -3098,6 +3166,7 @@ fn launcher_flag(key: &str, opts: &mut Opts, take_val: &mut dyn FnMut() -> Optio
         }
         "--no-changed" => opts.changed = None,
         "--since-last-run" | "--sinceLastRun" => opts.since_last_run = true,
+        "--deps-json" => opts.deps_json = Some(take_val().unwrap_or_default()),
         "--no-since-last-run" | "--no-sinceLastRun" => opts.since_last_run = false,
         "--isolate" => opts.isolate = Some(true),
         "--no-isolate" => opts.isolate = Some(false),

@@ -25,6 +25,7 @@ pub mod coverage_branch;
 mod coverage_config;
 pub mod crypto_compat;
 mod data_module;
+pub(crate) mod deps_json;
 pub mod dns_compat;
 #[cfg(feature = "dom-raster")]
 mod dom_raster;

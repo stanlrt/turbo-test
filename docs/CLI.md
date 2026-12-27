@@ -113,7 +113,7 @@ feature exposure; it does not turn the runner into a full Node installation.
 
 ```
 turbo-test [files...] [--jobs N] [--shard i/n] [--reporter json]
-           [--changed [ref]] [--since-last-run]
+           [--changed [ref]] [--since-last-run] [--deps-json FILE]
            [--coverage] [--coverage-dir DIR]
            [--coverage-thresholds lines=,functions=,branches=] [--coverage-per-file]
            [--coverage-reporter lcov,json-summary,text,html]
@@ -156,6 +156,101 @@ fails, or the graph is incomplete, `--changed` runs all candidates and `--since-
 keeps them eligible for the next run; the CLI prints a warning. This helper loads the Vite
 configuration and runs its plugin hooks, so those hooks have the same side effects they have
 when Vite transforms modules.
+
+### `--deps-json <file>`
+
+Writes, for other programs such as a CI job, what each test file that ran depends on:
+
+```json
+{
+  "version": 1,
+  "root": "/work/shop",
+  "tests": [{
+    "file": "src/pay.test.ts",
+    "result": "failed",
+    "complete": false,
+    "why": ["starts programs"],
+    "deps": [
+      { "path": "package.json", "kind": "config", "hash": "<sha256>" },
+      { "path": "src/pay.ts", "kind": "module", "hash": "<sha256>" },
+      { "path": "src/pay.tsx", "kind": "missing" }
+    ]
+  }]
+}
+```
+
+- `version` is the version of this format. It changes when a program that reads the current
+  format could misread the new one; new optional fields do not change it.
+- `root` is `--root`, or the current directory. Paths are relative to it, with `/`; a path
+  outside it stays absolute. `tests` and `deps` are sorted and hold every path once.
+- `result` is `passed` or `failed`.
+- `kind` is one of
+  - `module`: loaded or imported, setup files and package files included;
+  - `config`: a configuration file, `.env` file, `package.json`, or `tsconfig.json` with every
+    file it extends or references;
+  - `file`: read through `fs`, or a snapshot file;
+  - `missing`: looked for, and nothing was there. It changes when a file or a folder appears at
+    this path, so a new file `a/b/c.js` changes a missing `a/b`;
+  - `folder`: looked for as a file, and a folder is there. It changes when a file takes its place.
+- `hash` is the SHA-256 of the file's content, without its times, so it is the same on every
+  machine. A `missing` path and a `folder` have none. A file that can no longer be read changes
+  a result too, though not its hash.
+- `target` is there when the path leads through a symbolic link: the real path it had, or for a
+  `missing` path the one it would have. The dependency also changes when the link leads somewhere
+  else.
+- `complete` is `true` only when the list is known to name every file the result depends on.
+  Otherwise `why` holds the reasons.
+
+A list is incomplete when
+
+- the test starts programs, uses sockets or HTTP, loads a native addon, or paints with the fonts
+  of the system;
+- it lists or watches folders, reads file metadata (`stat`, `access`, `realpath`, `chdir`), a
+  special file or a descriptor it did not open;
+- it changes files anywhere but in a new folder it made with `fs.mkdtemp` in the system's
+  temporary folder. Whether such a change works, and what it leaves, depends on what was there
+  before. What a test does inside its own folder is not listed;
+- an import could not be resolved, a tsconfig names a file that was not found or is not plain JSON
+  with comments and trailing commas, or a dependency could not be read or changed during the run;
+- a module uses `import.meta.glob`, or a Vue component keeps a block in another file
+  (`<script src>`);
+- a package file, or the folder it is in, is newer than the cached bundle the package ran from;
+- the run has a global setup or teardown, shares modules between files (`isolate: false`), has no
+  Vite module graph, or ran the config file to read it: the project's own Vitest does for a
+  config that is no literal ([Configuration](CONFIGURATION.md#config)), and so do
+  `TURBO_VITE_HOST`, `TURBO_VITE_MODULES`, `TURBO_TS_JEST_COMPAT` and `TURBO_VITE_COMPAT`;
+- the file did not load, or ran only in part or more than once (`-t`, `--tagsFilter`, `.only`, a `--bail` that
+  stopped the run, a retry).
+
+Treat a reason you do not know as any other.
+
+`complete` speaks of files only. It says nothing about environment variables, command-line flags,
+the clock, random values or answers from the network, nor about the tools of the run:
+turbo-test itself, Node, the compilers it calls (esbuild, TypeScript, a framework's compiler)
+and the system fonts a simulated DOM measures text with. Compare those yourself, for example
+through the lock file. Style sheets are listed when a module imports them, but not what they
+import: their content is never compiled, so it cannot change a result.
+
+To find out whether a list still holds, check it on disk: every `hash` and every `target` is the
+same, each `missing` path is still missing and each `folder` still a folder. Names from Git tell
+less. With `git diff --name-only --no-renames -z`
+
+- names are relative to the repository, not to `root`;
+- a changed name matches an entry when it is its `path` or `target`, or when one of the two is a
+  folder above the other;
+- Git shows no ignored files such as those in `node_modules`: run everything when the lock file
+  changes;
+- a link in the middle of a chain of links is not in the list: run everything when any link
+  changes.
+
+The option works alone and with `--changed` and `--since-last-run`. Alone it does not change
+which files run and does not write the `--since-last-run` history. Only files that ran are
+listed; when none did, `tests` is empty. The list is written at the end, as a whole; a previous
+list is removed at the start, so a run that crashed leaves none. A file that is neither empty
+nor an earlier list is never replaced: the run fails with an error. A symbolic link stays, and
+the file it leads to is replaced. A list that cannot be written fails the run. With a Vite
+configuration that can contain plugins, the option collects their watch files as described
+above.
 
 ## Test tags
 

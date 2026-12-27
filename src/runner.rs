@@ -1685,7 +1685,7 @@ fn build_cache_dir(root: &Path) -> PathBuf {
     root.join(BUILD_TAG)
 }
 
-fn cache_dir() -> PathBuf {
+pub(crate) fn cache_dir() -> PathBuf {
     // TURBO_CACHE_DIR overrides the shared temp cache root — lets a test run against an isolated,
     // freshly-cleared cache without disturbing other concurrent turbo-test processes that share
     // the default location.
@@ -1848,6 +1848,7 @@ fn esbuild_bundle_full(
     }
     if crate::bundle_inputs::read(&out).is_some() {
         CACHE_HITS.fetch_add(1, Ordering::Relaxed);
+        crate::deps_json::bundled(file, &out);
         return Some(out);
     }
     CACHE_MISSES.fetch_add(1, Ordering::Relaxed);
@@ -5184,6 +5185,7 @@ fn native_dep_cjs(file: &Path) -> Option<String> {
     node.hash(&mut h);
     let cache = cache_dir().join(format!("ntvdep-{:016x}.cjs", h.finish()));
     if let Some(c) = crate::bundle_inputs::read(&cache) {
+        crate::deps_json::bundled(file, &cache);
         CACHE_HITS.fetch_add(1, Ordering::Relaxed);
         return Some(c);
     }
@@ -6643,6 +6645,7 @@ fn esbuild_bundle_dep_cjs(abs: &Path) -> Option<String> {
     "mr-dep-v8".hash(&mut h);
     let cache = cache_dir().join(format!("mrdep-{:016x}.cjs", h.finish()));
     if let Some(c) = crate::bundle_inputs::read(&cache) {
+        crate::deps_json::bundled(abs, &cache);
         CACHE_HITS.fetch_add(1, Ordering::Relaxed);
         return Some(c);
     }
@@ -13168,6 +13171,7 @@ pub(crate) fn bind_fn(
 ) {
     let tmpl = v8::FunctionTemplate::new(scope, crate::native_guard::guarded(f));
     let func = tmpl.get_function(scope).unwrap();
+    let func = crate::deps_json::watched(scope, name, func);
     let key = v8::String::new(scope, name).unwrap();
     target.set(scope, key.into(), func.into());
 }
@@ -16093,7 +16097,7 @@ fn capture_test_inputs(entry: &Path, setup_files: &[PathBuf]) {
     let mut memo = std::collections::HashMap::new();
     for file in inputs {
         crate::run_history::capture(&file);
-        for dep in crate::graph::transitive_imports(&file, &mut memo) {
+        for dep in crate::run_history::static_imports(&file, &mut memo) {
             crate::run_history::capture(&dep);
         }
     }
