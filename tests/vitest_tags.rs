@@ -647,6 +647,8 @@ it('no function', { tags: ['plain'] })
 describe('skipped', { skip: true }, () => { it('on', { tags: ['on'] }, fail); it('bare', fail) })
 describe('failing', { fails: true }, () => { it('bare', fail) })
 describe('later', { todo: true }, () => { it('bare', fail) })
+it('undefined is not set', { skip: undefined }, () => {})
+describe('skipped', { skip: true }, () => { it('own false', { skip: false }, fail) })
 ";
     for report in in_every_mode("tags-one-mode", MODE_CONFIG, tests) {
         assert_eq!(
@@ -663,6 +665,8 @@ describe('later', { todo: true }, () => { it('bare', fail) })
                 ("skipped bare", "skipped"),
                 ("failing bare", "passed"),
                 ("later bare", "todo"),
+                ("undefined is not set", "passed"),
+                ("skipped own false", "skipped"),
             ]
         );
     }
@@ -679,6 +683,9 @@ it.todo('todo', { tags: ['solo'] })
 it('own only false', { tags: ['solo'], only: false }, () => {})
 it.only('chain only', { tags: ['off'] }, () => {})
 describe('suite', { only: true }, () => { it('inner', () => {}) })
+it('own only', { only: true }, () => {})
+it.skip('chain skip, own only', { only: true }, () => {})
+it.only('chain only, own false', { only: false }, () => {})
 ";
     for report in in_every_mode("tags-only-first", MODE_CONFIG, tests) {
         assert_eq!(
@@ -692,6 +699,9 @@ describe('suite', { only: true }, () => { it('inner', () => {}) })
                 ("own only false", "skipped"),
                 ("chain only", "passed"),
                 ("suite inner", "passed"),
+                ("own only", "passed"),
+                ("chain skip, own only", "passed"),
+                ("chain only, own false", "skipped"),
             ]
         );
         let todo = &report["testResults"][0]["assertionResults"][4];
@@ -715,7 +725,11 @@ extended.fails('extended fails', { tags: ['fast'] }, async ({ page }) => { await
 extended.todo('extended todo', { tags: ['fast'] })
 it.fails('fails tag', { tags: ['fast'] }, sleep)
 it.fails('fails own', { timeout: 50 }, sleep)
-describe('suite', { timeout: 50 }, () => { it('inherits', sleep) })
+describe('suite', { timeout: 50 }, () => {
+  it('inherits', sleep)
+  it('own', { timeout: 5000 }, sleep)
+  describe('nested', () => { it('inherits', sleep) })
+})
 function body() { it('test', sleep) }
 describe('number', body, 50)
 describe.each([1])('each %i', body, 50)
@@ -732,6 +746,8 @@ describe.for([1])('for %i', body, 50)
                 ("fails tag", "passed"),
                 ("fails own", "passed"),
                 ("suite inherits", "failed"),
+                ("suite own", "passed"),
+                ("suite nested inherits", "failed"),
                 ("number test", "failed"),
                 ("each 1 test", "failed"),
                 ("for 1 test", "failed"),
@@ -744,12 +760,13 @@ describe.for([1])('for %i', body, 50)
 fn a_retry_of_0_beats_the_runs() {
     let config = "export default { test: { tags: [{ name: 'once', retry: 0 }] } }\n";
     let tests = "import { describe, it } from 'vitest'
-const flaky = () => { let runs = 0; return () => { if (runs++ < 1) throw new Error('first') } }
+const flaky = (n = 1) => { let runs = 0; return () => { if (runs++ < n) throw new Error('again') } }
 it('default', flaky())
 it('tag', { tags: ['once'] }, flaky())
 it('own', { retry: 0 }, flaky())
 it('own over tag', { tags: ['once'], retry: 1 }, flaky())
-describe('suite', { retry: 0 }, () => { it('inherits', flaky()) })
+describe('suite', { retry: 0 }, () => { it('inherits', flaky()); it('own', { retry: 1 }, flaky()) })
+describe('twice', { retry: 2 }, () => { it('inherits', flaky(2)) })
 ";
     for report in in_every_mode_with("tags-retry-0", config, tests, &["--retry=1"]) {
         assert_eq!(
@@ -760,6 +777,8 @@ describe('suite', { retry: 0 }, () => { it('inherits', flaky()) })
                 ("own", "failed"),
                 ("own over tag", "passed"),
                 ("suite inherits", "failed"),
+                ("suite own", "passed"),
+                ("twice inherits", "passed"),
             ]
         );
     }

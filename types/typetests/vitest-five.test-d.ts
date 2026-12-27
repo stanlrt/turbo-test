@@ -22,6 +22,8 @@ test('options',{retry:1},async({task,bench})=>{
  const name:string=result.name;void name;
 });
 describe('options',{concurrent:false},()=>{});
+describe('modes',{skip:true,only:false,todo:false,fails:false,meta:{owner:'qa'}},()=>{});
+test.todo('options',{timeout:5,meta:{owner:'qa'}});
 expect.poll(({signal})=>signal.aborted).toBe(false);
 // @ts-expect-error Vitest 5 removed the sequential helper.
 test.sequential('old',()=>{});

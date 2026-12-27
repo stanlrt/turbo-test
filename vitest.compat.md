@@ -23,7 +23,7 @@ imports are supported. See [CLI and discovery](docs/CLI.md), [configuration](doc
 
 | Area | Tested scope |
 | --- | --- |
-| Tests and hooks | Nested suites, selection, parameterized tests, retries, skip/fail modes, task context, and supported `aroundEach`/`aroundAll` lifecycle forms. |
+| Tests and hooks | Nested suites, selection, parameterized tests, test options (also of describes, inherited by their tests), retries, skip/fail modes, task context, and supported `aroundEach`/`aroundAll` lifecycle forms. |
 | Assertions | Chai-backed expect, custom/soft assertions, independent local expect state, assertion counts, awaited promise assertions and failure tracking for unawaited assertions. |
 | Polling | Hard deadlines, timeout cancellation and cancellation context. A late successful callback does not erase a timeout. |
 | Test tags | The `tags` option of tests and describes, `@module-tag` file tags, `test.tags` definitions with every test option (`skip`, `only`, `todo`, `fails`, `concurrent`, `timeout`, `retry`, `repeats`, `meta`) and `priority`; non-literal values are an error, `--tagsFilter` / `test.tagsFilter` expressions with `*` wildcards, `strictTags`, and the JSON reporter's `tags`. Not `--list-tags` or cross-project tag merging. See [test tags](docs/CLI.md#test-tags). |

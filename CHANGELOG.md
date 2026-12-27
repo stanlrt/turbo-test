@@ -167,6 +167,8 @@ All notable changes to `@miaskiewicz/turbo-test`. Format based on
   its tags and its own, which also reach `test.extend` tests, `it.fails` and `it.todo`. `meta` is inherited and in the
   JSON report. A file with an undefined `@module-tag` is not imported. Tags are read from `test` of the exported config
   only.
+- The types of a test's and a describe's options have `skip`, `only`, `todo`, `fails` and `meta`, and `it.todo` takes
+  options.
 - A server takes one new connection in a turn of the loop, as in Node. Many at once came before all else that was
   under way.
 - An async `fs` call that waits for somebody else, such as the opening of a named pipe or a read of a pipe, no longer
