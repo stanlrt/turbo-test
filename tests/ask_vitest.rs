@@ -659,7 +659,7 @@ fn a_lock_file_of_the_config_does_not_fail_a_run_with_many_files() {
         "setTimeout(() => openSync('lock', 'wx'), 300)",
         "setTimeout(() => promises.writeFile('lock', '', { flag: 'wx' }), 300)",
         // it tries until it has the lock
-        "const tries = setInterval(() => { openSync('lock', 'wx'); clearInterval(tries) }, 50)",
+        "const tries = setInterval(() => { openSync('lock', 'wx'); clearInterval(tries) }, 300)",
     ] {
         let config = format!(
             "import {{ openSync, promises, rmSync }} from 'node:fs'

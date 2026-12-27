@@ -1163,6 +1163,16 @@ fn map_var_specs(
     }
 }
 
+/// `x`, `* as x` or `{ default as x }`
+fn is_default_or_ns(spec: &ImportDeclarationSpecifier) -> bool {
+    match spec {
+        ImportDeclarationSpecifier::ImportSpecifier(s) => {
+            module_export_name(&s.imported) == "default"
+        }
+        _ => true,
+    }
+}
+
 /// Render one ImportDeclaration into require/init line(s) + import-map entries, under `ctx`.
 /// Every import form is handled.
 fn collect_import(
@@ -1188,14 +1198,7 @@ fn collect_import(
         return;
     };
 
-    let has_default_or_ns = !ctx.ts_commonjs_no_interop
-        && specifiers.iter().any(|s| {
-            matches!(
-                s,
-                ImportDeclarationSpecifier::ImportDefaultSpecifier(_)
-                    | ImportDeclarationSpecifier::ImportNamespaceSpecifier(_)
-            )
-        });
+    let has_default_or_ns = !ctx.ts_commonjs_no_interop && specifiers.iter().any(is_default_or_ns);
     let ns_local = specifiers.iter().find_map(|s| match s {
         ImportDeclarationSpecifier::ImportNamespaceSpecifier(n) => Some(n.local.name.to_string()),
         _ => None,
