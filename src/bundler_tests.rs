@@ -4,6 +4,15 @@
 use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+/// The code of a bundle; what it was made of has tests of its own (bundle_inputs_tests.rs).
+fn bundle(entry: &Path) -> Option<String> {
+    super::bundle(entry).map(|(code, _)| code)
+}
+
+fn bundle_capped(entry: &Path, max_modules: usize) -> Option<String> {
+    super::bundle_capped(entry, max_modules).map(|(code, _)| code)
+}
+
 static SEQ: AtomicUsize = AtomicUsize::new(0);
 
 /// A fresh scratch package directory (outside the repo) with `files` written into it.
