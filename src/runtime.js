@@ -2567,7 +2567,7 @@ const __readdirIsDir = (full, type) => {
 };
 const __readdirJoin = (dir, name) => (dir.endsWith('/') ? dir + name : dir + '/' + name);
 // the entries [name, type, folder] under `base`
-// (readdir goes into a link to a folder, opendir does not)
+// (readdir goes into a link to a folder; opendir does not, nor does fs.promises.readdir with file types)
 const __readdirEntries = (base, recursive, links = true) => {
   if (!recursive) return globalThis.__fs_readdir(base).map(([name, type]) => [name, type, base]);
   const out = [], queue = [base];
@@ -2595,10 +2595,15 @@ function __readdirDirents(entries, base, given, encoding) {
     return new Dirent(__fsNamed(name, encoding), type, folders.get(dir));
   });
 }
-const __readdir = (p, options) => {
-  const { recursive, withFileTypes, encoding } = __fsGiven(options);
+const __readdir = (p, options) => __readdirOf(p, __fsGiven(options), true);
+// (of all forms only this one, with file types, stays out of links to folders)
+const __readdirPromised = (p, options) => {
+  const given = __fsGiven(options);
+  return __readdirOf(p, given, !given.withFileTypes);
+};
+const __readdirOf = (p, { recursive, withFileTypes, encoding }, links) => {
   const base = __fsPath(p);
-  const entries = __readdirEntries(base, recursive);
+  const entries = __readdirEntries(base, recursive, links);
   if (withFileTypes) return __readdirDirents(entries, base, p, encoding);
   const cut = base.length + (base.endsWith('/') ? 0 : 1);
   return entries.map(([name, , dir]) => __fsNamed(dir === base ? name : __readdirJoin(dir, name).slice(cut), encoding));
@@ -2855,7 +2860,7 @@ const __fs = {
     rm: __promised(__rm),
     rmdir: __promised((p) => globalThis.__fs_remove(__fsPath(p), 'rmdir')),
     unlink: __promised((p) => globalThis.__fs_remove(__fsPath(p), 'unlink')),
-    readdir: __promised(__readdir),
+    readdir: __promised(__readdirPromised),
     stat: __promised((p, options) => __stat(p, options, false)),
     lstat: __promised((p, options) => __stat(p, options, true)),
   },

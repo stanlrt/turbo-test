@@ -83,6 +83,7 @@ All notable changes to `@miaskiewicz/turbo-test`. Format based on
 
 ### Fixed
 
+- `fs.promises.readdir` with `recursive` and `withFileTypes` does not go into links to folders, as in Node. The other forms do.
 - The end of a socket or of a child's `stdin`, and what was written to a child just before, goes out before the next
   `setImmediate`, as in Node. After I/O it came later, so a child that was then stopped with a signal had not seen its end.
 - An open `MessagePort` stays until it closes, as in Node. A garbage collection could take one that only waited for
