@@ -1129,17 +1129,17 @@ fn background_compilation_requires_spare_cores_or_an_explicit_override() {
 }
 
 #[test]
-fn v8_keeps_gc_local_and_allows_background_compilation() {
+fn v8_may_collect_and_compile_in_the_background() {
     assert_eq!(
         v8_flags(None, false, true),
-        "--single-threaded-gc --concurrent-maglev-max-threads=1 --concurrent-turbofan-max-threads=1 --concurrent-recompilation-queue-length=2 --max-inlined-bytecode-size-cumulative=460 --min-semi-space-size=32 --max-semi-space-size=128"
+        "--concurrent-maglev-max-threads=1 --concurrent-turbofan-max-threads=1 --concurrent-recompilation-queue-length=2 --max-inlined-bytecode-size-cumulative=460 --min-semi-space-size=32 --max-semi-space-size=128"
     );
-    assert_eq!(v8_flags(None, true, true), "--single-threaded-gc --concurrent-maglev-max-threads=1 --concurrent-turbofan-max-threads=1 --concurrent-recompilation-queue-length=2 --max-inlined-bytecode-size-cumulative=460");
+    assert_eq!(v8_flags(None, true, true), "--concurrent-maglev-max-threads=1 --concurrent-turbofan-max-threads=1 --concurrent-recompilation-queue-length=2 --max-inlined-bytecode-size-cumulative=460");
     assert_eq!(
         v8_flags(None, false, false),
-        "--single-threaded --min-semi-space-size=32 --max-semi-space-size=128"
+        "--no-concurrent-recompilation --min-semi-space-size=32 --max-semi-space-size=128"
     );
-    assert_eq!(v8_flags(None, true, false), "--single-threaded");
+    assert_eq!(v8_flags(None, true, false), "--no-concurrent-recompilation");
     for background in [false, true] {
         assert_eq!(v8_flags(Some(""), false, background), "");
         assert_eq!(v8_flags(Some("--max-lazy"), true, background), "--max-lazy");

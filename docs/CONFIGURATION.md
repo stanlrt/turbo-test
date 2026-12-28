@@ -43,10 +43,12 @@ file). Building the blob costs about 170 ms once per process, so smaller runs sk
 `TURBO_SNAPSHOT=0` turns it off, and so does any `TURBO_V8_FLAGS` (code deserialized from the blob
 can conflict with custom V8 flags).
 
-**V8 compilation and a larger young generation**. GC stays on each worker's thread.
+**V8 compilation, GC and a larger young generation**. V8 may collect garbage on its helper threads. On
+the worker's thread alone, the collections of a test file with much live data held its event loop for
+40 to over 100 ms at a time.
 On hosts exposing at least 8 logical CPUs, runs using at most half that many test workers
-allow background JIT compilation (`--single-threaded-gc`). Other runs keep the fully
-single-threaded policy (`--single-threaded`), avoiding competition with full-core worker pools.
+allow background JIT compilation. Other runs compile on the worker's thread
+(`--no-concurrent-recompilation`), avoiding competition with full-core worker pools.
 Background runs also cap the regular cumulative TurboFan inline budget at 460 bytecodes;
 small-function inlining keeps its V8 default. See the [qualified follow-up measurements](evidence/jit-followups/README.md).
 A four-worker full UI comparison measured about 12% less elapsed time with background JIT,

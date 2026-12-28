@@ -18805,7 +18805,10 @@ pub fn plan_worker_parallelism(jobs: usize, requested: usize) {
 }
 
 /// The V8 flags a run applies: `TURBO_V8_FLAGS` when set (empty: none), else the defaults.
-/// GC stays on the owning worker; spare cores can compile optimized code in the background.
+/// Spare cores can compile optimized code in the background; else the owning worker does it.
+/// GC may use V8's helper threads at any worker count: on the owning worker alone each collection of a
+/// file with much live data held its event loop for 40 ms, a full one for over 100 ms, where Node
+/// holds it for less than 50. (Four workers on four cores took no more wall or CPU time with it.)
 /// `--min-semi-space-size=32`: a 32 MB young generation from the start, so a test file's mostly
 /// short-lived objects (React trees, DOM nodes, matcher diffs) take fewer scavenges: 3-8% less
 /// wall and 5-7% less CPU on the four reference projects (ui-design-components 8%, payroll 5%),
@@ -18822,9 +18825,9 @@ fn v8_flags(env: Option<&str>, heap_limited: bool, background_jit: bool) -> Stri
     }
     // Bound ordinary inlining work; keep V8's separate small-function budget unchanged.
     let threading = if background_jit {
-        "--single-threaded-gc --concurrent-maglev-max-threads=1 --concurrent-turbofan-max-threads=1 --concurrent-recompilation-queue-length=2 --max-inlined-bytecode-size-cumulative=460"
+        "--concurrent-maglev-max-threads=1 --concurrent-turbofan-max-threads=1 --concurrent-recompilation-queue-length=2 --max-inlined-bytecode-size-cumulative=460"
     } else {
-        "--single-threaded"
+        "--no-concurrent-recompilation"
     };
     if heap_limited {
         threading.to_string()
