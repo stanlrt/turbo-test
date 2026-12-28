@@ -86,6 +86,8 @@ All notable changes to `@miaskiewicz/turbo-test`. Format based on
 - `import('data:application/javascript,...')` works while a hook of `module.registerHooks` is on, as in Node.
 - With environment `jsdom`, what Node gives as a URL, such as that of `pathToFileURL`, is an `instanceof URL`, as in Vitest.
   Packages that check it, such as `sass` for the URLs of an importer, refused it.
+- Timers and sockets have their turn while many `WebAssembly.compile` follow each other. As long as there was always
+  another one that was ready, no timer ran, not even the timeout of the test.
 - Garbage collection no longer holds the event loop of a test file with much live data for 40 to over 100 ms at a
   time: V8 may use its helper threads for it.
 - An error that holds a large graph of objects, such as one of `sass`, is reported. Printing it took all memory, and the

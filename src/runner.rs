@@ -17970,7 +17970,8 @@ fn run_v8_tasks(mut next: impl FnMut() -> bool) -> V8Tasks {
 }
 
 thread_local! {
-    /// V8 may have more tasks: the handles have their turn before those.
+    /// V8's tasks have run: the handles and the clock have their turn before the next ones. Each can lead
+    /// to another, as in a chain of `WebAssembly.compile`, and no timer would ever be due.
     static OWES_LOOK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -17998,7 +17999,7 @@ fn step_macrotask(
         return true;
     }
     let tasks = pump_v8_platform(scope);
-    OWES_LOOK.set(tasks == V8Tasks::Some);
+    OWES_LOOK.set(tasks != V8Tasks::None);
     let native = tasks != V8Tasks::All && crate::napi_host::run_native_task(scope);
     if tasks != V8Tasks::None || native {
         call_global_bool(scope, global, "__ttFinished");
