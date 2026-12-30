@@ -580,5 +580,79 @@
   },
   "candidate_sha256": "d2a62f25922d4af10dce88ab9e554cadcfab29f6c1fae0d4e7b983558ff4b328",
   "control_sha256": "f9e992fc8421d2487176dddb9e9c7e9a02ac1dd4be911e5ecdf88ec89f9194c9",
-  "control_build_id": "3c765ff6a09725cc"
+  "control_build_id": "3c765ff6a09725cc",
+  "crosscheck": {
+    "studies": [
+      {
+        "head": "f12c6a1a845e6d989036b7f378f074519606bd9e",
+        "workers": 2,
+        "comparison": 52850121387,
+        "trace": 52851482201
+      },
+      {
+        "head": "98a846e7b98bf1e25bd429bec8f38bc324ec0ff2",
+        "workers": 1,
+        "comparison": 52845063345,
+        "trace": 52846559200
+      }
+    ],
+    "source_counters": {
+      "design": {
+        "modules": 241,
+        "counters": 17036,
+        "agree": 15985,
+        "varied count": 960,
+        "fixed count": 78,
+        "always lost": 13
+      },
+      "web": {
+        "modules": 962,
+        "counters": 58908,
+        "agree": 57944,
+        "fixed count": 207,
+        "varied count": 689,
+        "always lost": 23,
+        "always gained": 3,
+        "varied hit": 42
+      }
+    },
+    "file_memberships": {
+      "design": {
+        "locations": 16132,
+        "agree": 56509,
+        "varied hit": 2879,
+        "always lost": 146,
+        "always gained": 183
+      },
+      "web": {
+        "locations": 56534,
+        "agree": 73305,
+        "varied hit": 3770,
+        "always lost": 144,
+        "always gained": 169
+      }
+    },
+    "membership_causes": {
+      "varied hit": {
+        "module_initialized_in_this_file": 3760,
+        "function_hit_missing_from_v8_flush": 2621,
+        "cached_canvas_context": 7,
+        "guard": 16,
+        "scene_or_display_timing": 38,
+        "scroll_method_guard": 1,
+        "retained_visibility_listener": 44,
+        "registration_by_calling_module": 161,
+        "default_argument": 1
+      },
+      "always lost": {
+        "guard": 217,
+        "default_argument": 71,
+        "optional_suffix": 2
+      },
+      "always gained": {
+        "function_hit_missing_from_v8_flush": 338,
+        "skipped_await": 14
+      }
+    }
+  }
 }

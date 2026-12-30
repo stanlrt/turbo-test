@@ -15,8 +15,8 @@ Both workloads ran in GitHub Actions job `163605373315` on one two-core
 Intel Xeon 6975P-C runner. Both arms used two workers, the same executable,
 the same test inputs and the Vite loader. Only the covered arm wrote run
 units. Each arm had its own cache, warmed by one complete invocation.
-Duration history was reset before every
-invocation. Profiles were off. The order was off/on, on/off, on/off, off/on.
+Duration history was reset before every invocation. Profiles were off.
+The order was off/on, on/off, on/off, off/on.
 
 | Suite | Files | Tests | Mean off (s) | Mean on (s) | Mean paired cost | Cost from summed times |
 |---|---:|---:|---:|---:|---:|---:|
@@ -109,16 +109,35 @@ conditional awaits. One statement ran 24 times and the other two each ran
 once. The remaining two losses and five gains occurred in one pair and
 varied between runs of the same collector.
 
-The private trace queried the test selector at all 72,666 distinct mapped
-starts per invocation, including locations where the report count did not
-change. With two workers the first import of a shared module can move from
-one test file to another. The trace records which files initialized it.
-A second comparison used the earlier serial capture as a check on scheduling.
-In all four old/new pairs, 338 additional file memberships had positive
-function entries missing from the V8 flush and 14 followed skipped awaits.
-The 290 consistently removed memberships were 217 guarded paths, 71 defaults
-and two optional suffixes. None of the 28 overcredited file and offset
-pairs found in an earlier optional-chain experiment remained positive.
+## Per-file selection across both builds
+
+The test selector queried 72,666 distinct mapped starts per invocation,
+including locations where the report count did not change. A membership
+means that the selector returned a test file for a source location. The
+table combines two pairs on `f12c6a1a` with two workers and two earlier
+pairs on `98a846e7` with one worker. It counts each location and file
+once. A change is consistent if all four pairs changed in that direction.
+
+| Suite | Consistently gained | Consistently lost | Changed in some pairs or changed direction | Total changed |
+|---|---:|---:|---:|---:|
+| web shard 1/3 | 169 | 144 | 3,770 | 4,083 |
+| design system | 183 | 146 | 2,879 | 3,208 |
+
+Of the 352 consistent gains, 338 had positive function entries missing from
+the V8 flush and 14 followed skipped awaits. The 290 consistent losses were
+217 guarded paths, 71 defaults and two optional suffixes. None of the 28
+overcredited file and offset pairs found in an earlier optional-chain
+experiment remained positive.
+
+The other 6,649 changes varied across pairs. In 3,760 of them, a two-worker
+comparison recorded a module initialization during that file only on the
+side with a hit. The first import on a reused worker can move between test
+files. Other examples include calls missing from individual V8 flushes,
+callbacks invoked by retained listeners and branches driven by real timers.
+The `crosscheck` section of [profile.json](profile.json) gives the full
+breakdown. It assigns each changed membership to one category, giving
+module initialization priority over a missing V8 range. The private
+records retain both explanations where applicable.
 
 The audit includes test-selector results, both raw report formats and each
 change joined to the contributing test files. They stay with the private
