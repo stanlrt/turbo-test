@@ -407,6 +407,36 @@ it('respects every guard and argument list', () => {
 }
 
 #[test]
+fn a_taken_arm_can_skip_an_optional_suffix_after_a_single_utf16_unit() {
+    let p = project("jos-optional-arm");
+    p.file(
+        "app.js",
+        r#"export function touch(ready, e, π) {
+  if (ready) e?.close();
+  if (ready) π?.["field"];
+  if (ready) e?.("argument");
+  if (!ready) return; else e?.save();
+}"#,
+    );
+    p.file(
+        "t.test.ts",
+        r#"import { it } from 'vitest';
+import { touch } from './app.js';
+it('takes each arm with a nullish base', () => touch(true, null, undefined));"#,
+    );
+    run(&p, true, &["--reporter", "json"]);
+    let (script, prefix, code) = recorded_script(&p, "t.test.ts", "app.js");
+    let at = |pos: usize| count(&script, prefix + code[..pos].encode_utf16().count() as u64);
+    assert_eq!(at(code.find("if (ready)").unwrap()), 1, "{code}");
+    let suffixes: Vec<_> = code.match_indices("?.").collect();
+    assert_eq!(suffixes.len(), 4, "{code}");
+    for (pos, _) in suffixes {
+        assert_eq!(at(pos), 1, "{code}");
+        assert_eq!(at(pos + 1), 0, "{code}");
+    }
+}
+
+#[test]
 fn coverage_keeps_stack_strings_structured_sites_task_locations_and_inline_updates() {
     let p = project("jos-positions");
     p.file(
@@ -552,14 +582,34 @@ fn fresh_isolate_records_vite_and_native_require_in_one_flush() {
     );
     p.file("app.ts", "export const twice = (n) => n * 2;");
     p.file(
+        "position.ts",
+        "export function site() { const msg = 'here'; return new Error(msg).stack; }",
+    );
+    p.file(
         "t.test.ts",
         r#"import { it, expect } from 'vitest';
 import { createRequire } from 'node:module';
+import { writeFileSync } from 'node:fs';
 import { twice } from './app';
-const add = createRequire(import.meta.url)('./native.cjs');
-it('mixed', () => { expect(twice(add(2))).toBe(24); });"#,
+import { site } from './position';
+const load = createRequire(import.meta.url);
+const add = load('./native.cjs');
+const native = load('./position.ts').site;
+it('mixed', () => {
+  expect(twice(add(2))).toBe(24);
+  expect(native).not.toBe(site);
+  const old = Error.prepareStackTrace;
+  Error.prepareStackTrace = (_, [s]) => [s.getFileName(), s.getLineNumber(), s.getColumnNumber(), s.getPosition(), String(s)];
+  const positions = [site(), native()];
+  Error.prepareStackTrace = old;
+  expect(positions[0][0]).toBe(positions[1][0]);
+  writeFileSync('positions.json', JSON.stringify(positions));
+});"#,
     );
+    run(&p, false, &["--reporter", "json"]);
+    let plain = json(&p, "positions.json");
     run(&p, true, &["--reporter", "json"]);
+    assert_eq!(json(&p, "positions.json"), plain);
     check_counts(&p, "t.test.ts", &[("n * 2", 1)]);
     let records = events(&p);
     let mut coverage = records.iter().filter(|e| e["t"] == "coverage");

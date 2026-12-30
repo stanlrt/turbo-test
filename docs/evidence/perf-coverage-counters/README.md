@@ -85,9 +85,11 @@ Across the two pairs, 1,247 distinct counters changed at least once. The
 private audit traced all 1,247 back to per-test ranges. In both pairs, 13
 design system and 23 web entries went from positive to zero. Examples include
 defaults with supplied values and statements after an early return or throw.
-Three web statements went from zero to positive in both pairs. All three
-follow a skipped conditional `await`. The remaining hit changes varied across
-repetitions of the same collector.
+On web, 38 counters went from zero to positive in the first pair and eight
+in the second. Three were common to both pairs. All three are statements
+after a skipped conditional `await`. Between repetitions, 35 candidate
+counters and five control counters went from positive to zero. No counters
+went from zero to positive within either collector.
 
 The test selector also queried every distinct mapped start of a statement,
 function, declaration, branch or arm. Its 72,666 lookups per run included

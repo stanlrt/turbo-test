@@ -154,13 +154,20 @@ impl Probes {
         id
     }
 
+    /// Keep the first unit after the base in the enclosing range. In
+    /// `if (ok) e?.close()` the reader samples the arm at the question
+    /// mark, even when the nullish check skips the rest of the chain.
+    fn optional_suffix(&self, base_end: u32) -> Span {
+        Span::new(base_end + 1, self.chain_end)
+    }
+
     /// A nullish base skips everything through the end of this chain,
     /// including any following non-optional calls, keys and arguments.
     /// Count the base once and return it unchanged, leaving the reference
     /// (including a private member or a delete target) to the engine.
     fn optional_member(&mut self, base: &Expression<'_>, optional: bool) {
         if optional {
-            let id = self.probe(Span::new(base.span().end, self.chain_end));
+            let id = self.probe(self.optional_suffix(base.span().end));
             self.guard = true;
             self.wrap(base.span(), format!("({}g({id},", self.name), "))");
         }
@@ -169,7 +176,7 @@ impl Probes {
     fn optional_arguments(&mut self, call: &CallExpression<'_>, start: u32) {
         // Wrapping the callee would lose the receiver of obj.method?.().
         // Argument evaluation happens only after the nullish check.
-        let tail = Span::new(start, self.chain_end);
+        let tail = self.optional_suffix(start);
         match call.arguments.first() {
             Some(Argument::SpreadElement(spread)) => {
                 self.expression(tail, spread.argument.span());
