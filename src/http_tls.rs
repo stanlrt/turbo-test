@@ -84,6 +84,21 @@ pub(crate) struct Listening {
     unjudged: bool,
 }
 impl Listening {
+    fn handshake(&self, tls: &mut StreamOwned<ServerConnection, Wire>) -> Result<Option<Value>> {
+        unanswered(&mut tls.conn, &mut tls.sock)
+            .or_else(handshake_error)
+            .map_err(hung_up)?;
+        if tls.conn.is_handshaking() {
+            return Ok(None);
+        }
+        let agreed = match self.unjudged {
+            true => unjudged(&tls.conn),
+            false => agreed(&tls.conn, self.judge(tls.conn.server_name()))?,
+        };
+        sent_or_blocked(push(&mut tls.conn, &mut tls.sock)).map_err(io_error)?;
+        Ok(Some(agreed))
+    }
+
     /// The judge that belongs to the certificate which `ByName` chose.
     fn judge(&self, host: Option<&str>) -> Option<&Clients> {
         let named = chosen(&self.named, host.unwrap_or(""));
@@ -170,20 +185,7 @@ impl Socket {
                 unanswered(&mut tls.conn, &mut tls.sock).or_else(handshake_error)?;
                 Ok((!tls.conn.is_handshaking()).then(|| terms(&tls.conn)))
             }
-            Self::Accepted(tls, listening) => {
-                unanswered(&mut tls.conn, &mut tls.sock)
-                    .or_else(handshake_error)
-                    .map_err(hung_up)?;
-                if tls.conn.is_handshaking() {
-                    return Ok(None);
-                }
-                let agreed = match listening.unjudged {
-                    true => unjudged(&tls.conn),
-                    false => agreed(&tls.conn, listening.judge(tls.conn.server_name()))?,
-                };
-                sent_or_blocked(push(&mut tls.conn, &mut tls.sock)).map_err(io_error)?;
-                Ok(Some(agreed))
-            }
+            Self::Accepted(tls, listening) => listening.handshake(tls),
             Self::Greeted(greeted) => greeted.listen(),
         }
     }
@@ -652,18 +654,23 @@ fn no_certificate() -> super::Failure {
 }
 /// What `createSecureContext` can tell about its options: a certificate or a key may be alone.
 pub(crate) fn check_context(args: &Value) -> Result<()> {
-    if args.get("cert").is_some() && certificates(&args["cert"])?.is_empty() {
-        return Err(no_certificate());
-    }
-    if args.get("key").is_some() {
-        private_key(&args["key"])?;
-    }
+    check_credentials(args)?;
     if has_identity(args) {
         certified(args)?;
     }
     versions(args)?;
     peers::revocation_lists(args).map(drop)
 }
+fn check_credentials(args: &Value) -> Result<()> {
+    if args.get("cert").is_some() && certificates(&args["cert"])?.is_empty() {
+        return Err(no_certificate());
+    }
+    if let Some(key) = args.get("key") {
+        private_key(key)?;
+    }
+    Ok(())
+}
+
 fn has_identity(args: &Value) -> bool {
     ["cert", "key"].iter().all(|name| args.get(*name).is_some())
 }

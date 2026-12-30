@@ -225,16 +225,20 @@ impl Connection {
             .tcp()
             .ok_or_else(|| fail("ERR_INVALID_HANDLE_TYPE", "This handle type cannot be sent"))
     }
-    fn connected(&mut self, id: u64, events: &mut Vec<Value>) -> Result<bool> {
-        if !self.connecting {
-            return Ok(true);
-        }
+    fn check_connect_error(&mut self) -> Result<()> {
         if let Some(error) = self.failed.take() {
             return Err(error);
         }
         if let Some(error) = self.tcp()?.take_error().map_err(io_error)? {
             return Err(io_error(error));
         }
+        Ok(())
+    }
+    fn connected(&mut self, id: u64, events: &mut Vec<Value>) -> Result<bool> {
+        if !self.connecting {
+            return Ok(true);
+        }
+        self.check_connect_error()?;
         match crate::unix_socket::peer_ready(self.tcp()?) {
             Ok(_) => {
                 self.connecting = false;
@@ -359,6 +363,9 @@ impl Connection {
         if let Some(error) = self.broken.take() {
             return Err(error);
         }
+        self.read_piece(id, events)
+    }
+    fn read_piece(&mut self, id: u64, events: &mut Vec<Value>) -> Result<()> {
         // As libuv: one piece, and the next one, or the end, only after the guest has had this one,
         // as it may refuse more. An abort drops what a server has not read, so the end of a
         // connection must not come together with its last bytes.
@@ -392,15 +399,18 @@ impl Connection {
         self.more = true;
         Ok(())
     }
+    fn flush_or_error(&mut self, id: u64, events: &mut Vec<Value>) -> Result<()> {
+        match self.failed.take() {
+            Some(error) => Err(error),
+            None => self.flush(id, events),
+        }
+    }
     fn poll(&mut self, id: u64, events: &mut Vec<Value>) -> Result<bool> {
         if !self.ready(id, events)? {
             return Ok(false);
         }
         // what the peer sent before it refused more is still delivered, ahead of the failure
-        let flushed = match self.failed.take() {
-            Some(error) => Err(error),
-            None => self.flush(id, events),
-        };
+        let flushed = self.flush_or_error(id, events);
         // (a peer that is gone sends no more, so nothing of it is for a later round)
         self.quiet &= flushed.is_ok();
         self.read(id, events)?;

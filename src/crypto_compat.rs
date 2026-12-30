@@ -302,21 +302,17 @@ fn scrypt_ro_mix(block: &mut [u8], r: usize, n: usize) {
     }
 }
 
-pub(crate) fn scrypt_digest(
-    password: &[u8],
-    salt: &[u8],
-    keylen: usize,
-    n: usize,
-    r: usize,
-    p: usize,
-    maxmem: usize,
-) -> Result<Vec<u8>, String> {
+fn validate_scrypt_params(keylen: usize, n: usize, r: usize, p: usize) -> Result<(), String> {
     if n < 2 || !n.is_power_of_two() || r == 0 || p == 0 {
         return Err("Invalid scrypt params".into());
     }
     if keylen > 1_048_576 {
         return Err("scrypt keylen exceeds maximum (1048576 bytes)".into());
     }
+    Ok(())
+}
+
+fn scrypt_buffer_sizes(n: usize, r: usize, p: usize, maxmem: usize) -> Result<(usize, usize), String> {
     let block_bytes = r
         .checked_mul(128)
         .ok_or_else(|| "Invalid scrypt params".to_owned())?;
@@ -332,6 +328,20 @@ pub(crate) fn scrypt_digest(
     if total_bytes > 1_048_576 {
         return Err("Invalid scrypt params: block buffer exceeds limit".into());
     }
+    Ok((block_bytes, total_bytes))
+}
+
+pub(crate) fn scrypt_digest(
+    password: &[u8],
+    salt: &[u8],
+    keylen: usize,
+    n: usize,
+    r: usize,
+    p: usize,
+    maxmem: usize,
+) -> Result<Vec<u8>, String> {
+    validate_scrypt_params(keylen, n, r, p)?;
+    let (block_bytes, total_bytes) = scrypt_buffer_sizes(n, r, p, maxmem)?;
     if keylen == 0 {
         return Ok(Vec::new());
     }

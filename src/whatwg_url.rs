@@ -116,12 +116,7 @@ fn parse_domain(name: &str) -> Option<String> {
     if name.starts_with('[') {
         return Some(Host::parse(name).ok()?.to_string());
     }
-    let domain = percent_decode_str(name).decode_utf8_lossy();
-    let ascii = if domain.is_ascii() {
-        domain.to_ascii_lowercase()
-    } else {
-        labels_to_ascii(&domain)?
-    };
+    let ascii = ascii_domain(name)?;
     // decoded once already, and not an address that was escaped
     if ascii.contains(['%', '[']) {
         return None;
@@ -130,6 +125,15 @@ fn parse_domain(name: &str) -> Option<String> {
     match Host::parse(&ascii.replace("xn--", "--")).ok()? {
         Host::Domain(_) => Some(ascii),
         address => Some(address.to_string()),
+    }
+}
+
+fn ascii_domain(name: &str) -> Option<String> {
+    let domain = percent_decode_str(name).decode_utf8_lossy();
+    if domain.is_ascii() {
+        Some(domain.to_ascii_lowercase())
+    } else {
+        labels_to_ascii(&domain)
     }
 }
 
@@ -179,17 +183,22 @@ fn parse(input: &str, base: Option<&Record>) -> Option<Record> {
     let input = without_tabs_and_newlines(input.trim_matches(|c| c <= ' '));
     let (input, fragment) = split_at_mark(&input, '#');
     let (head, query) = split_at_mark(input, '?');
-    let mut url = match split_scheme(head) {
-        Some((scheme, rest)) => Record::with_scheme(scheme).read(rest, base)?,
-        None if query.is_none() && head.is_empty() && fragment.is_some() => base?.clone(),
-        None => base.filter(|base| !base.opaque)?.resolve(head)?,
-    };
+    let fragment_only = query.is_none() && head.is_empty() && fragment.is_some();
+    let mut url = parse_head(head, base, fragment_only)?;
     if let Some(query) = query {
         url.query = Some(encode(query, url.query_set()));
     }
     url.fragment = fragment.map(|fragment| encode(fragment, FRAGMENT));
     url.keep_trailing_space();
     Some(url)
+}
+
+fn parse_head(head: &str, base: Option<&Record>, fragment_only: bool) -> Option<Record> {
+    match split_scheme(head) {
+        Some((scheme, rest)) => Record::with_scheme(scheme).read(rest, base),
+        None if fragment_only => base.cloned(),
+        None => base.filter(|base| !base.opaque)?.resolve(head),
+    }
 }
 
 impl Record {
@@ -492,14 +501,18 @@ impl Record {
     fn set_protocol(&mut self, value: &str) -> Option<()> {
         let text = without_tabs_and_newlines(value).into_owned() + ":";
         let (scheme, _) = split_scheme(&text)?;
-        let gains_file = scheme == "file" && (self.has_credentials() || self.port.is_some());
-        let lacks_host = self.is_file() && self.host.as_deref() == Some("");
-        if is_special(&scheme) != self.is_special() || gains_file || lacks_host {
+        if !self.can_change_protocol(&scheme) {
             return None;
         }
         self.port = self.port.filter(|_| self.port != default_port(&scheme));
         self.scheme = scheme;
         Some(())
+    }
+
+    fn can_change_protocol(&self, scheme: &str) -> bool {
+        let gains_file = scheme == "file" && (self.has_credentials() || self.port.is_some());
+        let lacks_host = self.is_file() && self.host.as_deref() == Some("");
+        is_special(scheme) == self.is_special() && !gains_file && !lacks_host
     }
 
     fn set_username(&mut self, value: &str) -> Option<()> {

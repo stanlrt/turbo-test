@@ -219,14 +219,18 @@ fn places(file: &[u8], path: &[u8]) -> Result<Vec<CString>> {
     }
     let mut places = Vec::new();
     for directory in path.split(|byte| *byte == b':') {
-        let slash: &[u8] = if directory.is_empty() { b"" } else { b"/" };
-        let place = CString::new([directory, slash, file].concat())?;
+        let place = executable_path(directory, file)?;
         // a relative one starts at the child's working directory, so only the child can look
         if !directory.starts_with(b"/") || !missing(&place) {
             places.push(place);
         }
     }
     Ok(places)
+}
+
+fn executable_path(directory: &[u8], file: &[u8]) -> Result<CString> {
+    let slash: &[u8] = if directory.is_empty() { b"" } else { b"/" };
+    Ok(CString::new([directory, slash, file].concat())?)
 }
 
 /// Nothing is there. A directory that may not be searched is another matter: the start fails with it.

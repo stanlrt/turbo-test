@@ -51,6 +51,19 @@ impl v8::ValueSerializerImpl for Writer {
 /// read: V8 allows no JavaScript before, and every reference to a view is to the same object.
 type Buffers = Rc<RefCell<Vec<v8::Global<v8::Object>>>>;
 
+fn copy_buffer<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    data: &[u8],
+) -> Option<v8::Local<'s, v8::ArrayBuffer>> {
+    let length = data.len();
+    let mode = v8::BackingStoreOnFailureMode::ReturnNull;
+    let store = v8::ArrayBuffer::new_backing_store_with_mode(scope, length, mode)?;
+    for (cell, byte) in store.iter().zip(data) {
+        cell.set(*byte);
+    }
+    Some(v8::ArrayBuffer::with_backing_store(scope, &store.make_shared()))
+}
+
 struct Reader(Buffers);
 impl Reader {
     fn view<'s>(
@@ -62,12 +75,7 @@ impl Reader {
         let length = number(deserializer)? as usize;
         // No more than the message holds. V8's own memory is aligned for every class.
         let data = deserializer.read_raw_bytes(length)?;
-        let mode = v8::BackingStoreOnFailureMode::ReturnNull;
-        let store = v8::ArrayBuffer::new_backing_store_with_mode(scope, length, mode)?;
-        for (cell, byte) in store.iter().zip(data) {
-            cell.set(*byte);
-        }
-        let buffer = v8::ArrayBuffer::with_backing_store(scope, &store.make_shared());
+        let buffer = copy_buffer(scope, data)?;
         let view = view(scope, class, buffer, length)?;
         if class == BUFFER {
             let view = v8::Global::new(scope, view);

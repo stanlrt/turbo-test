@@ -2576,12 +2576,7 @@ fn regex_alias(project: &serde_json::Value) -> Option<&serde_json::Value> {
     Some(&alias["find"])
 }
 
-/// Plan env and runner flags from a resolved configuration (no static config reading).
-fn resolved_config_env(
-    resolved: &crate::resolved_config::Resolved,
-    env: &mut Vec<(&'static str, String)>,
-    forward: &mut Vec<String>,
-) -> Result<(), String> {
+fn forward_bail(resolved: &crate::resolved_config::Resolved, forward: &mut Vec<String>) {
     if !has_flag(forward, "--bail") {
         let bails: std::collections::BTreeSet<usize> = resolved
             .projects
@@ -2599,6 +2594,23 @@ fn resolved_config_env(
             forward.push(bail.to_string());
         }
     }
+}
+
+fn inline_dependencies(value: &serde_json::Value, inline: &mut std::collections::BTreeSet<String>) {
+    if value.as_bool() == Some(true) {
+        inline.insert("*".to_string());
+    } else if let Some(entries) = value.as_array() {
+        inline.extend(entries.iter().filter_map(serde_json::Value::as_str).map(String::from));
+    }
+}
+
+/// Plan env and runner flags from a resolved configuration (no static config reading).
+fn resolved_config_env(
+    resolved: &crate::resolved_config::Resolved,
+    env: &mut Vec<(&'static str, String)>,
+    forward: &mut Vec<String>,
+) -> Result<(), String> {
+    forward_bail(resolved, forward);
     let mut aliases = std::collections::BTreeSet::new();
     let mut inline = std::collections::BTreeSet::new();
     for project in &resolved.projects {
@@ -2607,18 +2619,7 @@ fn resolved_config_env(
             return Err(format!("unsupported regular-expression alias {find}"));
         }
         aliases.extend(crate::resolved_config::alias_records(&project.raw));
-        match &project.raw["deps"]["inline"] {
-            serde_json::Value::Bool(true) => {
-                inline.insert("*".to_string());
-            }
-            list => {
-                for entry in list.as_array().into_iter().flatten() {
-                    if let Some(name) = entry.as_str() {
-                        inline.insert(name.to_string());
-                    }
-                }
-            }
-        }
+        inline_dependencies(&project.raw["deps"]["inline"], &mut inline);
     }
     if !aliases.is_empty() {
         env.push((

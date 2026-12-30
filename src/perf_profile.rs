@@ -93,6 +93,20 @@ pub static JOS_RECORD_COV: Counter = Counter::new();
 pub static JOS_FINISH: Counter = Counter::new();
 pub static CONVEX_CALL: Counter = Counter::new();
 
+fn report_row(name: &str, c: &Counter) {
+    let (calls, ms, bytes) = c.snapshot();
+    if calls > 0 || ms > 0.0 || bytes > 0 {
+        if bytes > 0 {
+            eprintln!(
+                "  {name:<26} calls={calls:<8} time={ms:10.1} ms  bytes={:.2} MB",
+                bytes as f64 / (1024.0 * 1024.0)
+            );
+        } else {
+            eprintln!("  {name:<26} calls={calls:<8} time={ms:10.1} ms");
+        }
+    }
+}
+
 pub fn report(node_profile: Option<&str>) {
     if !enabled() {
         return;
@@ -130,17 +144,7 @@ pub fn report(node_profile: Option<&str>) {
     ];
     eprintln!("\n=== TURBO_PROFILE ===");
     for (name, c) in rows {
-        let (calls, ms, bytes) = c.snapshot();
-        if calls > 0 || ms > 0.0 || bytes > 0 {
-            if bytes > 0 {
-                eprintln!(
-                    "  {name:<26} calls={calls:<8} time={ms:10.1} ms  bytes={:.2} MB",
-                    bytes as f64 / (1024.0 * 1024.0)
-                );
-            } else {
-                eprintln!("  {name:<26} calls={calls:<8} time={ms:10.1} ms");
-            }
-        }
+        report_row(name, c);
     }
     if let Some(np) = node_profile {
         eprintln!("  --- vite-config-host.mjs ---\n  {np}");

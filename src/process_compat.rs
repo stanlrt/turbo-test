@@ -201,6 +201,13 @@ fn abort_reason(start: Instant, timeout: u64, overflow: &Overflow) -> Option<&'s
     None
 }
 
+fn signal_aborted_child(child: &mut Child, overflow: &Overflow, signal: i32) {
+    // On Unix an overflowing stream may already have sent the signal.
+    if overflow.settle() || cfg!(not(unix)) {
+        terminate(child, signal);
+    }
+}
+
 fn wait_child(
     child: &mut Child,
     timeout: u64,
@@ -216,10 +223,7 @@ fn wait_child(
             return abort_child(child, 9, "ECANCELED");
         }
         if let Some(reason) = abort_reason(start, timeout, overflow) {
-            // for too much output it has its signal
-            if overflow.settle() || cfg!(not(unix)) {
-                terminate(child, signal);
-            }
+            signal_aborted_child(child, overflow, signal);
             return await_end(child, reason);
         }
         if finished.load(Ordering::Acquire) == streams {

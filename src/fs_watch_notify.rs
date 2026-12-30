@@ -134,38 +134,48 @@ fn system_error(error: notify::Error) -> io::Error {
     }
 }
 
+fn ensure_watcher(table: &mut Table) -> io::Result<()> {
+    if table.watcher.is_none() {
+        let router = Arc::clone(&table.router);
+        let waker = crate::io_wait::waker();
+        let watcher = notify::recommended_watcher(move |event| {
+            if route_event(&router, event) {
+                waker.wake();
+            }
+        })
+        .map_err(system_error)?;
+        table.watcher = Some(watcher);
+    }
+    Ok(())
+}
+
+fn watch_path(table: &mut Table, path: &Path, recursive: bool) -> io::Result<()> {
+    let counts = table.watched.get(path).copied().unwrap_or((0, 0));
+    let needs_watch = if recursive {
+        counts.1 == 0
+    } else {
+        counts.0 == 0 && counts.1 == 0
+    };
+    if needs_watch {
+        let mode = if recursive {
+            RecursiveMode::Recursive
+        } else {
+            RecursiveMode::NonRecursive
+        };
+        if let Some(watcher) = table.watcher.as_mut() {
+            watcher.watch(path, mode).map_err(system_error)?;
+        }
+    }
+    Ok(())
+}
+
 pub fn open(path: &Path, _given: &str, recursive: bool) -> io::Result<i64> {
     let path = crate::canon::canonicalize(path)?;
     let directory = path.is_dir();
     TABLE.with(|table| {
         let mut table = table.borrow_mut();
-        if table.watcher.is_none() {
-            let router = Arc::clone(&table.router);
-            let waker = crate::io_wait::waker();
-            let watcher = notify::recommended_watcher(move |event| {
-                if route_event(&router, event) {
-                    waker.wake();
-                }
-            })
-            .map_err(system_error)?;
-            table.watcher = Some(watcher);
-        }
-        let counts = table.watched.get(&path).copied().unwrap_or((0, 0));
-        let needs_watch = if recursive {
-            counts.1 == 0
-        } else {
-            counts.0 == 0 && counts.1 == 0
-        };
-        if needs_watch {
-            let mode = if recursive {
-                RecursiveMode::Recursive
-            } else {
-                RecursiveMode::NonRecursive
-            };
-            if let Some(watcher) = table.watcher.as_mut() {
-                watcher.watch(&path, mode).map_err(system_error)?;
-            }
-        }
+        ensure_watcher(&mut table)?;
+        watch_path(&mut table, &path, recursive)?;
         let entry = table.watched.entry(path.clone()).or_insert((0, 0));
         if recursive {
             entry.1 += 1;
@@ -189,6 +199,30 @@ pub fn open(path: &Path, _given: &str, recursive: bool) -> io::Result<i64> {
     })
 }
 
+fn release_path(table: &mut Table, handle: &Target) {
+    let Some(counts) = table.watched.get_mut(&handle.path) else { return };
+    if handle.recursive {
+        counts.1 = counts.1.saturating_sub(1);
+    } else {
+        counts.0 = counts.0.saturating_sub(1);
+    }
+    match *counts {
+        (0, 0) => {
+            table.watched.remove(&handle.path);
+            if let Some(watcher) = table.watcher.as_mut() {
+                let _ = watcher.unwatch(&handle.path);
+            }
+        }
+        (_, 0) if handle.recursive => {
+            if let Some(watcher) = table.watcher.as_mut() {
+                let _ = watcher.unwatch(&handle.path);
+                let _ = watcher.watch(&handle.path, RecursiveMode::NonRecursive);
+            }
+        }
+        _ => {}
+    }
+}
+
 pub fn close(key: i64) {
     let id = key as u64;
     TABLE.with(|table| {
@@ -201,25 +235,7 @@ pub fn close(key: i64) {
             router.subs.remove(&id);
             router.ready.remove(&id);
         }
-        if let Some(counts) = table.watched.get_mut(&handle.path) {
-            if handle.recursive {
-                counts.1 = counts.1.saturating_sub(1);
-            } else {
-                counts.0 = counts.0.saturating_sub(1);
-            }
-            let (non_rec, rec) = *counts;
-            if non_rec == 0 && rec == 0 {
-                table.watched.remove(&handle.path);
-                if let Some(watcher) = table.watcher.as_mut() {
-                    let _ = watcher.unwatch(&handle.path);
-                }
-            } else if handle.recursive && rec == 0 && non_rec > 0 {
-                if let Some(watcher) = table.watcher.as_mut() {
-                    let _ = watcher.unwatch(&handle.path);
-                    let _ = watcher.watch(&handle.path, RecursiveMode::NonRecursive);
-                }
-            }
-        }
+        release_path(&mut table, &handle);
         if table.handles.is_empty() {
             table.watched.clear();
             table.watcher = None;

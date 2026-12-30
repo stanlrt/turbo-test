@@ -98,15 +98,18 @@ mod unix {
         })
     }
 
+    fn socket_family(address: SocketAddr) -> libc::c_int {
+        match address {
+            SocketAddr::V4(_) => libc::AF_INET,
+            SocketAddr::V6(_) => libc::AF_INET6,
+        }
+    }
+
     pub(crate) fn bind(address: SocketAddr, sharing: Sharing) -> Result<UdpSocket> {
         if sharing.ipv6_only && address.is_ipv4() {
             return Err(invalid());
         }
-        let family = if address.is_ipv4() {
-            libc::AF_INET
-        } else {
-            libc::AF_INET6
-        };
+        let family = socket_family(address);
         // SAFETY: a new descriptor, which the UdpSocket owns from here on.
         let fd = unsafe { libc::socket(family, KIND, 0) };
         checked(fd)?;

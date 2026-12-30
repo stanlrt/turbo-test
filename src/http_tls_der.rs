@@ -273,16 +273,21 @@ pub(super) struct Scope<'a> {
 /// None also for a scope that says nothing, which there must not be.
 pub(super) fn scope(value: &[u8]) -> Option<Scope<'_>> {
     let parts = sequence(value)?;
-    let [at, peers, authorities, reasons, indirect, attributes] =
-        fields(&parts, [0xa0, 0x81, 0x82, 0x83, 0x84, 0x85])?;
-    let scope = Scope {
+    let fields = fields(&parts, [0xa0, 0x81, 0x82, 0x83, 0x84, 0x85])?;
+    let scope = scope_fields(fields)?;
+    let says = scope.place.is_some() || scope.only_peers || scope.only_authorities || scope.partial;
+    says.then_some(scope)
+}
+
+fn scope_fields(
+    [at, peers, authorities, reasons, indirect, attributes]: [Option<Element<'_>>; 6],
+) -> Option<Scope<'_>> {
+    Some(Scope {
         place: optional(at, place)?,
         only_peers: flag(peers)?,
         only_authorities: flag(authorities)?,
         partial: flag(indirect)? | flag(attributes)? | reasons.is_some(),
-    };
-    let says = scope.place.is_some() || scope.only_peers || scope.only_authorities || scope.partial;
-    says.then_some(scope)
+    })
 }
 
 #[cfg(test)]
