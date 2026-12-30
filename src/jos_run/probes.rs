@@ -157,6 +157,25 @@ impl Probes {
         self.statement(span, at)
     }
 
+    fn method_key(&mut self, key: &PropertyKey<'_>, computed: bool) {
+        // Computing a property name and entering the method are independent.
+        if computed {
+            if let Some(expr) = key.as_expression() {
+                self.operand(expr);
+            }
+        }
+    }
+
+    fn method_range(&mut self, index: usize, key: &PropertyKey<'_>, start: u32) {
+        let slot = &mut self.slots[index];
+        slot.span.start = start;
+        if let (Some(name), Some(key)) = (&mut slot.function, key.static_name()) {
+            if name.is_empty() {
+                *name = key.to_string();
+            }
+        }
+    }
+
     pub fn ordered_edits(&self) -> Vec<&Edit> {
         // Parent probes precede their children. At a shared boundary, close the
         // innermost first, then open in visitation order.
@@ -189,21 +208,32 @@ impl<'a> Visit<'a> for Probes {
 
     fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
         // The report samples a method at the property key, even for "key: function".
-        // A computed key is evaluated at object creation, independently of calls.
         let method = matches!(
             property.value.without_parentheses(),
             Expression::FunctionExpression(_)
         );
-        if method && property.computed {
-            if let Some(key) = property.key.as_expression() {
-                self.operand(key);
-            }
+        if method {
+            self.method_key(&property.key, property.computed);
         }
         self.visit_property_key(&property.key);
         let index = self.slots.len();
         self.visit_expression(&property.value);
         if method {
-            self.slots[index].span.start = property.span.start;
+            self.method_range(index, &property.key, property.span.start);
+        }
+    }
+
+    fn visit_method_definition(&mut self, method: &MethodDefinition<'a>) {
+        // The AST report samples the function. Per-file source lookups can
+        // also land on the method's name, before the opening parenthesis.
+        self.method_key(&method.key, method.computed);
+        let first = self.slots.len();
+        walk::walk_method_definition(self, method);
+        let index = self.slots[first..]
+            .iter()
+            .position(|p| p.function.is_some() && p.span == method.value.span);
+        if let Some(index) = index {
+            self.method_range(first + index, &method.key, method.span.start);
         }
     }
 

@@ -215,7 +215,16 @@ fn methods_class_arms_and_serialized_functions_keep_their_semantics() {
     let p = project("jos-methods");
     p.file(
         "app.ts",
-        r#"export const obj = {
+        r#"const key = () => "computed";
+export class Service {
+  constructor() { this.value = 1; }
+  idleMethod() { return this.value; }
+  get idleGetter() { return this.value; }
+  static idleStatic() { return 1; }
+  static [key()]() { return 2; }
+  static usedStatic() { return 3; }
+}
+export const obj = {
   get hidden() { return "getter body"; },
   idle: function() { return "idle body"; },
   twice(n) { return n * 2; }
@@ -228,8 +237,10 @@ export const serial = (n) => { const value = n + 2; return value; };
     p.file(
         "t.test.ts",
         r#"import { it, expect } from 'vitest';
-import { obj, choose, anonymous, serial } from './app';
+import { obj, choose, anonymous, serial, Service } from './app';
 it('executes a copy outside the closure', () => {
+  expect(Service.usedStatic()).toBe(3);
+  expect(Service.usedStatic()).toBe(3);
   expect(choose(true).name).toBe('Selected');
   expect(anonymous()).toBe('cls');
   expect(obj.twice(3)).toBe(6);
@@ -243,6 +254,13 @@ it('executes a copy outside the closure', () => {
         &p,
         "t.test.ts",
         &[
+            ("constructor()", 0),
+            ("idleMethod", 0),
+            ("get idleGetter", 0),
+            ("static idleStatic", 0),
+            ("static [", 0),
+            ("key()", 1),
+            ("usedStatic", 2),
             ("get hidden", 0),
             ("idle:", 0),
             ("twice(", 2),
