@@ -43,7 +43,13 @@ for (const entry of ['answer.cjs', 'answer.mjs']) {
     worker.unref();
     for (let id = 1; id <= 200; id++) {
       worker.postMessage({ id, text: `t${id}` });
-      assert.notEqual(Atomics.wait(cells, 0, id - 1, 20000), 'timed-out');
+      // We can observe the previous store before its notify. That notify
+      // can then wake this wait, before the worker has posted this reply.
+      const deadline = performance.now() + 20000;
+      do {
+        assert.notEqual(Atomics.wait(cells, 0, id - 1, deadline - performance.now()), 'timed-out');
+      } while (Atomics.load(cells, 0) === id - 1);
+      assert.equal(Atomics.load(cells, 0), id);
       assert.deepEqual(receiveMessageOnPort(port1), { message: { id, text: `T${id}` } });
     }
     assert.equal(receiveMessageOnPort(port1), undefined);
