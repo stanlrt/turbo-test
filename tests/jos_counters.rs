@@ -1,0 +1,202 @@
+//! Exercise the run-unit contract at the CLI, including the offsets both J-OS readers use.
+#![cfg(unix)]
+
+mod common;
+use common::{json_report, turbo_test, Project};
+use serde_json::Value;
+use std::fs;
+
+fn project(name: &str) -> Project {
+    let p = Project::new(name);
+    std::os::unix::fs::symlink(common::repo_root().join("node_modules"), p.path("node_modules"))
+        .unwrap();
+    p.file("package.json", r#"{"name":"run-unit","type":"module"}"#);
+    p.file(
+        "vitest.config.js",
+        r#"export default { test: { isolate: false, coverage: { include: ['app.ts'] } } }"#,
+    );
+    p
+}
+
+fn run(p: &Project, covered: bool, args: &[&str]) -> common::Run {
+    let unit = p.path("unit");
+    let mut env = vec![("TURBO_VITE_MODULES", "1"), ("TURBO_JOBS", "1")];
+    if covered {
+        env.extend([
+            ("TURBO_JOS_RUN", unit.to_str().unwrap()),
+            ("TURBO_JOS_REPO_ROOT", p.dir.to_str().unwrap()),
+            ("TURBO_PROFILE", "1"),
+        ]);
+    }
+    let r = turbo_test(&p.dir, args, &env);
+    assert_eq!(r.code, Some(0), "{}", r.all());
+    r
+}
+
+fn json(p: &Project, path: &str) -> Value {
+    serde_json::from_slice(&fs::read(p.path(path)).unwrap()).unwrap()
+}
+
+fn events(p: &Project) -> Vec<Value> {
+    fs::read_to_string(p.path("unit/events.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|s| serde_json::from_str(s).unwrap())
+        .collect()
+}
+
+// Like filesFor and jos-coverage, pick the narrowest range enclosing a UTF-16 offset.
+fn count(script: &Value, offset: u64) -> u64 {
+    let (mut width, mut hits) = (u64::MAX, 0);
+    for function in script["functions"].as_array().unwrap() {
+        for range in function["ranges"].as_array().unwrap() {
+            let start = range["startOffset"].as_u64().unwrap();
+            let end = range["endOffset"].as_u64().unwrap();
+            if (start..end).contains(&offset) && end - start < width {
+                width = end - start;
+                hits = range["count"].as_u64().unwrap();
+            }
+        }
+    }
+    assert_ne!(width, u64::MAX, "no range at {offset}");
+    hits
+}
+
+fn check_counts(p: &Project, file: &str, expected: &[(&str, u64)]) {
+    let records = events(p);
+    let flush = records
+        .iter()
+        .filter(|e| e["t"] == "coverage")
+        .map(|e| json(p, &format!("unit/{}", e["path"].as_str().unwrap())))
+        .find(|e| e["file"] == file)
+        .unwrap();
+    let script = flush["scripts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["path"] == "app.ts")
+        .unwrap();
+    let sha = script["transformed_sha256"].as_str().unwrap();
+    let source = records
+        .iter()
+        .find(|s| s["t"] == "source" && s["transformed_sha256"] == sha)
+        .unwrap();
+    let prefix = source["wrapper"]["prefix_utf16"].as_u64().unwrap();
+    let code = fs::read_to_string(p.path(&format!("unit/sources/{sha}.js"))).unwrap();
+    for &(marker, hits) in expected {
+        let pos = code.find(marker).unwrap_or_else(|| panic!("{marker} in {code}"));
+        let offset = prefix + code[..pos].encode_utf16().count() as u64;
+        assert_eq!(count(script, offset), hits, "{file}: {marker} in {code}");
+    }
+}
+
+#[test]
+fn reused_worker_counts_each_file_even_when_the_same_branch_runs_again() {
+    let p = project("jos-shared");
+    p.file(
+        "app.ts",
+        r#"const label = "🪐";
+export function choose(n = 42) {
+  if (n > 0) return label + "positive";
+  return "negative";
+}
+export const other = (x: boolean) => x ? "left" : "right";
+export function unused() { return "never"; }
+"#,
+    );
+    p.file(
+        "a.test.ts",
+        "import { it } from 'vitest'; import { choose, other } from './app';\n\
+         it('a', () => { choose(); choose(1); choose(-1); other(false); });",
+    );
+    p.file(
+        "b.test.ts",
+        "import { it } from 'vitest'; import { choose, other } from './app';\n\
+         it('b', () => { choose(2); other(true); other(true); });",
+    );
+    let r = run(&p, true, &["--reporter", "json"]);
+    assert_eq!(json_report(&r)["numPassedTests"], 2);
+    assert_eq!(json(&p, "unit/DONE")["files"], 2);
+    check_counts(
+        &p,
+        "a.test.ts",
+        &[
+            ("if (", 3),
+            ("positive", 2),
+            ("negative", 1),
+            ("42", 1),
+            ("left", 0),
+            ("right", 1),
+            ("never", 0),
+        ],
+    );
+    check_counts(
+        &p,
+        "b.test.ts",
+        &[
+            ("if (", 1),
+            ("positive", 1),
+            ("negative", 0),
+            ("42", 0),
+            ("left", 2),
+            ("right", 0),
+            ("never", 0),
+        ],
+    );
+    assert!(!r.all().contains("runner.collector_take"), "{}", r.all());
+}
+
+#[test]
+fn throwing_out_of_a_called_function_does_not_credit_the_following_statement() {
+    let p = project("jos-unwind");
+    p.file(
+        "app.ts",
+        r#"function fail() { throw new Error("stopped"); }
+export function task() { fail(); return "unreachable"; }
+"#,
+    );
+    p.file(
+        "t.test.ts",
+        "import { it, expect } from 'vitest'; import { task } from './app';\n\
+         it('unwind', () => { expect(task).toThrow('stopped'); });",
+    );
+    run(&p, true, &["--reporter", "json"]);
+    check_counts(&p, "t.test.ts", &[("stopped", 1), ("unreachable", 0)]);
+}
+
+#[test]
+fn coverage_keeps_stack_strings_structured_sites_task_locations_and_inline_updates() {
+    let p = project("jos-positions");
+    p.file(
+        "app.ts",
+        r#"export function caller(x: boolean) {
+  const tag = "🌐"; if (x) return new Error(tag).stack;
+}
+"#,
+    );
+    let entry = r#"import { it, expect } from 'vitest';
+import { writeFileSync } from 'node:fs';
+import { caller } from './app';
+const id = (x: string) => x; it('sites', () => {
+  const text = caller(true);
+  const old = Error.prepareStackTrace;
+  Error.prepareStackTrace = (_, sites) => sites.slice(0, 2).map(s => [s.getLineNumber(), s.getColumnNumber(), s.getPosition(), String(s)]);
+  const structured = caller(true);
+  Error.prepareStackTrace = old;
+  writeFileSync('positions.json', JSON.stringify([text.split('\n').slice(0, 3), structured]));
+  expect(id('first')).toMatchInlineSnapshot(); expect(id('second')).toMatchInlineSnapshot();
+});
+"#;
+    let capture = |covered| {
+        let path = p.file("t.test.ts", entry);
+        let args = ["--reporter", "json", "--includeTaskLocation", "-u"];
+        let report = json_report(&run(&p, covered, &args));
+        let location = report["testResults"][0]["assertionResults"][0]["location"].clone();
+        let updated = fs::read_to_string(path).unwrap();
+        assert_eq!(location["line"], 4);
+        assert_eq!(updated.matches("toMatchInlineSnapshot(`").count(), 2, "{updated}");
+        (location, updated, json(&p, "positions.json"))
+    };
+    let plain = capture(false);
+    assert_eq!(capture(true), plain);
+}
