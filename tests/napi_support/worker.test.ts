@@ -22,7 +22,12 @@ function caller(loadFirst: boolean) {
   let id = 0;
   const ask = () => {
     worker.postMessage(++id);
-    if (Atomics.wait(cells, 0, id - 1, 3000) === 'timed-out') return 'timed out';
+    // The previous store can be visible before its notify wakes this wait.
+    const deadline = performance.now() + 3000;
+    do {
+      if (Atomics.wait(cells, 0, id - 1, deadline - performance.now()) === 'timed-out') return 'timed out';
+    } while (Atomics.load(cells, 0) === id - 1);
+    expect(Atomics.load(cells, 0)).toBe(id);
     return receiveMessageOnPort(port1)?.message;
   };
   return { ask, worker };
