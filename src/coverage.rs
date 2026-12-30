@@ -731,12 +731,19 @@ impl Collector {
     /// answers synchronously via the channel during dispatch, so the response is ready on return.
     pub fn take(&mut self) -> Option<String> {
         let session = self.session.as_ref()?;
+        let start = crate::perf_profile::start();
         self.resp.borrow_mut().take();
         dispatch(
             session,
             br#"{"id":3,"method":"Profiler.takePreciseCoverage"}"#,
         );
-        self.resp.borrow_mut().take()
+        let taken = self.resp.borrow_mut().take();
+        crate::perf_profile::stop(
+            start,
+            &crate::perf_profile::COLLECTOR_TAKE,
+            taken.as_ref().map_or(0, |s| s.len() as u64),
+        );
+        taken
     }
 
     /// Disconnect the session and unregister the context — MUST run while the context + isolate

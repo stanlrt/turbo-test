@@ -36,19 +36,49 @@ pub(super) fn collect(code: &str) -> Option<Probes> {
         return None;
     }
     let mut probes = Probes {
-        name: "$c".to_owned(),
+        name: binding_name(code, &parsed.program),
         slots: Vec::new(),
         edits: Vec::new(),
     };
-    // The closure binding must not capture a free variable or be shadowed, including
-    // by a binding whose spelling uses a Unicode escape.
-    while code.contains(&probes.name) {
-        probes.name.push('$');
-    }
     probes.statement(Span::new(0, code.len() as u32), 0);
     probes.slots[0].function = Some(String::new());
     probes.visit_program(&parsed.program);
     Some(probes)
+}
+
+/// Avoid changing name resolution, including identifiers spelled with an escape.
+/// Most modules need just one substring search.
+fn binding_name(code: &str, program: &Program<'_>) -> String {
+    let mut name = "$c".to_owned();
+    while code.contains(&name) {
+        name.push('$');
+    }
+    if code.contains("\\u") {
+        let mut names = EscapedNames(name);
+        names.visit_program(program);
+        name = names.0;
+    }
+    name
+}
+
+struct EscapedNames(String);
+
+impl EscapedNames {
+    fn avoid(&mut self, id: &str) {
+        while id.starts_with(&self.0) {
+            self.0.push('$');
+        }
+    }
+}
+
+impl<'a> Visit<'a> for EscapedNames {
+    fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
+        self.avoid(&id.name);
+    }
+
+    fn visit_binding_identifier(&mut self, id: &BindingIdentifier<'a>) {
+        self.avoid(&id.name);
+    }
 }
 
 impl Probes {
@@ -91,11 +121,18 @@ impl Probes {
     }
 
     fn operand(&mut self, expr: &Expression<'_>) {
-        // The function's own range wins here. Wrapping a default anonymous function
-        // or class in a comma expression would also suppress inferred names.
-        let inner = expr.without_parentheses();
-        if !inner.is_function() && !matches!(inner, Expression::ClassExpression(_)) {
-            self.expression(expr.span(), expr.span());
+        match expr.without_parentheses() {
+            // A function has its own range, counted when called.
+            inner if inner.is_function() => {}
+            // A comma expression would remove the inferred name in fields and
+            // defaults. A static block runs exactly once per class evaluation.
+            Expression::ClassExpression(class) => {
+                let id = self.probe(expr.span());
+                self.insert(class.body.span.start + 1, format!("static{{{}[{id}]++;}}", self.name));
+            }
+            _ => {
+                self.expression(expr.span(), expr.span());
+            }
         }
     }
 
@@ -110,7 +147,10 @@ impl Probes {
     }
 
     fn body(&mut self, span: Span, body: &FunctionBody<'_>) -> usize {
-        let at = body.directives.last().map_or(body.span.start + 1, |d| d.span.end);
+        let at = body
+            .directives
+            .last()
+            .map_or(body.span.start + 1, |d| d.span.end);
         self.statement(span, at)
     }
 
@@ -119,7 +159,11 @@ impl Probes {
         // innermost first, then open in visitation order.
         let mut edits: Vec<_> = self.edits.iter().enumerate().collect();
         edits.sort_unstable_by_key(|(index, e)| {
-            (e.at, !e.close, if e.close { usize::MAX - index } else { *index })
+            (
+                e.at,
+                !e.close,
+                if e.close { usize::MAX - index } else { *index },
+            )
         });
         edits.into_iter().map(|(_, edit)| edit).collect()
     }
@@ -130,17 +174,44 @@ impl<'a> Visit<'a> for Probes {
         // Only splice statements into lists. Inserting one between a label and its
         // loop or between an if and its body would change control flow.
         for statement in list {
-            if !matches!(statement, Statement::FunctionDeclaration(_) | Statement::EmptyStatement(_)) {
+            if !matches!(
+                statement,
+                Statement::FunctionDeclaration(_) | Statement::EmptyStatement(_)
+            ) {
                 self.statement(statement.span(), statement.span().start);
             }
             self.visit_statement(statement);
         }
     }
 
+    fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
+        // The report samples a method at the property key, even for "key: function".
+        // A computed key is evaluated at object creation, independently of calls.
+        let method = matches!(
+            property.value.without_parentheses(),
+            Expression::FunctionExpression(_)
+        );
+        if method && property.computed {
+            if let Some(key) = property.key.as_expression() {
+                self.operand(key);
+            }
+        }
+        self.visit_property_key(&property.key);
+        let index = self.slots.len();
+        self.visit_expression(&property.value);
+        if method {
+            self.slots[index].span.start = property.span.start;
+        }
+    }
+
     fn visit_function(&mut self, f: &Function<'a>, flags: oxc_semantic::ScopeFlags) {
         if let Some(body) = &f.body {
             let id = self.body(f.span, body);
-            self.slots[id].function = Some(f.id.as_ref().map(|v| v.name.to_string()).unwrap_or_default());
+            self.slots[id].function = Some(
+                f.id.as_ref()
+                    .map(|v| v.name.to_string())
+                    .unwrap_or_default(),
+            );
         }
         walk::walk_function(self, f, flags);
     }
@@ -187,7 +258,10 @@ impl<'a> Visit<'a> for Probes {
     }
 
     fn visit_switch_case(&mut self, case: &SwitchCase<'a>) {
-        let at = case.consequent.first().map_or(case.span.end, |s| s.span().start);
+        let at = case
+            .consequent
+            .first()
+            .map_or(case.span.end, |s| s.span().start);
         self.statement(case.span, at);
         walk::walk_switch_case(self, case);
     }
@@ -242,7 +316,10 @@ impl<'a> Visit<'a> for Probes {
         walk::walk_assignment_target_with_default(self, node);
     }
 
-    fn visit_assignment_target_property_identifier(&mut self, node: &AssignmentTargetPropertyIdentifier<'a>) {
+    fn visit_assignment_target_property_identifier(
+        &mut self,
+        node: &AssignmentTargetPropertyIdentifier<'a>,
+    ) {
         if let Some(value) = &node.init {
             self.operand(value);
         }

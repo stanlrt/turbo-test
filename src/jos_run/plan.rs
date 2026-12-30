@@ -14,6 +14,7 @@ pub(crate) struct Plan {
 }
 
 struct Shift {
+    end_byte: u32,
     line: u32,
     column: u32,
     added_on_line: u32,
@@ -80,14 +81,20 @@ impl Coordinates {
         let mut stack: Vec<(Range, usize)> = Vec::new();
         for (slot, probe) in ordered {
             let mut range = self.range(slot, &probe);
-            while stack.last().is_some_and(|(parent, _)| parent.end <= range.start) {
+            while stack
+                .last()
+                .is_some_and(|(parent, _)| parent.end <= range.start)
+            {
                 stack.pop();
             }
             let (parent, outer) = stack.last().copied().unwrap_or((range, 0));
             range.parent = parent.slot;
             let index = match probe.function {
                 Some(name) => {
-                    functions.push(Function { name, ranges: Vec::new() });
+                    functions.push(Function {
+                        name,
+                        ranges: Vec::new(),
+                    });
                     functions.len() - 1
                 }
                 None => outer,
@@ -106,7 +113,12 @@ impl Coordinates {
             start = 0;
             end += CODE_SUFFIX.len() as u32;
         }
-        Range { start, end, slot, parent: 0 }
+        Range {
+            start,
+            end,
+            slot,
+            parent: 0,
+        }
     }
 }
 
@@ -116,7 +128,8 @@ impl Plan {
     pub fn build(code: &str) -> Option<(String, Self)> {
         let probes = probes::collect(code)?;
         let coords = Coordinates::new(code);
-        let mut wrapped = CODE_DEFINITION.replacen("async ", &format!("{}=>async ", probes.name), 1);
+        let mut wrapped =
+            CODE_DEFINITION.replacen("async ", &format!("{}=>async ", probes.name), 1);
         let prefix = wrapped.len();
         let shifts = apply(&mut wrapped, code, &coords, &probes);
         let plan = Self {
@@ -132,13 +145,32 @@ impl Plan {
     /// V8's ScriptOrigin already subtracts the wrapper from first-line columns.
     /// getPosition(), in contrast, is absolute and includes the outer factory.
     pub fn corrections(&self, line: u32, column: u32) -> (u32, u32) {
-        let i = self.shifts.partition_point(|s| (s.line, s.column) <= (line, column));
+        let i = self
+            .shifts
+            .partition_point(|s| (s.line, s.column) <= (line, column));
         let prefix = (self.prefix - CODE_DEFINITION.len()) as u32;
         let Some(shift) = i.checked_sub(1).map(|i| &self.shifts[i]) else {
             return (0, prefix);
         };
-        let delta = if shift.line == line { shift.added_on_line } else { 0 };
+        let delta = if shift.line == line {
+            shift.added_on_line
+        } else {
+            0
+        };
         (delta, prefix + shift.added)
+    }
+
+    /// V8 returns precisely the text between the function's original delimiters.
+    /// Recover those delimiters in the unmodified transform, without interpreting
+    /// user strings or comments that might look like a counter.
+    pub fn original_function(&self, script: &str, text: &str) -> Option<&str> {
+        let start = script.get(self.prefix..)?.find(text)?;
+        let original = |at: usize| {
+            let count = self.shifts.partition_point(|s| s.end_byte as usize <= at);
+            let added = count.checked_sub(1).map_or(0, |i| self.shifts[i].added);
+            at.checked_sub(added as usize)
+        };
+        self.source.get(original(start)?..original(start + text.len())?)
     }
 
     pub fn write_functions(&self, out: &mut Vec<u8>, counts: &[u32]) {
@@ -168,7 +200,13 @@ fn apply(wrapped: &mut String, code: &str, coords: &Coordinates, probes: &Probes
         // Probe text is ASCII, with no line terminators.
         added_on_line += edit.text.len() as u32;
         added += edit.text.len() as u32;
-        shifts.push(Shift { line, column: column + added_on_line, added_on_line, added });
+        shifts.push(Shift {
+            end_byte: edit.at + added,
+            line,
+            column: column + added_on_line,
+            added_on_line,
+            added,
+        });
         wrapped.push_str(&code[before..edit.at as usize]);
         wrapped.push_str(&edit.text);
         before = edit.at as usize;
@@ -205,6 +243,7 @@ impl Range {
             out,
             r#"{{"startOffset":{},"endOffset":{},"count":{}}}"#,
             self.start, self.end, counts[self.slot]
-        ).unwrap();
+        )
+        .unwrap();
     }
 }

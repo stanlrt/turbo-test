@@ -261,6 +261,25 @@ fn vite_compile_handle(
     }) else {
         return throw(scope, "turbo-test: module too large");
     };
+    let script = compile_inlined(scope, &module, code);
+    let Some(script) = script else {
+        return;
+    };
+    if module.record_jos {
+        crate::jos_run::record_vite_module(&module, script.script_id());
+    }
+    record_location_map(&module.filename, module.map_bytes.as_deref());
+    note_for_frames(&module);
+    if let Some(function) = counters::bind(scope, &module, script) {
+        rv.set(function);
+    }
+}
+
+fn compile_inlined<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    module: &Arc<InlinedModule>,
+    code: v8::Local<'s, v8::String>,
+) -> Option<v8::Local<'s, v8::Script>> {
     let name = v8::String::new(scope, &module.filename).unwrap();
     let origin = v8::ScriptOrigin::new(
         scope,
@@ -275,40 +294,24 @@ fn vite_compile_handle(
         false,
         None,
     );
-    let record_jos = counters::recordable(&module.file, &module.filename);
-    let precise = record_jos && module.counters.is_none();
+    let precise = module.record_jos && module.counters.is_none();
     if precise {
         counters::start_fallback(scope);
     }
-    // Source counters are ordinary JS instructions, so their cache is safe.
-    // V8's ConsumeCodeCache deserializes bytecode without block-coverage counters
-    // (`isBlockCoverage: false`), silently dropping branch counts for covered modules.
-    // Keep bytecode caching for `node_modules/` (never recorded in jos-run coverage)
-    // while compiling recorded app modules directly so every isolate records exact
-    // block coverage.
-    let use_code_cache = code_cache_enabled() && !precise;
+    // A cached script lacks V8 block counters. Source counters, on the other
+    // hand, are ordinary JS instructions and survive bytecode serialization.
     let t_compile = crate::perf_profile::start();
-    let script = if use_code_cache {
-        compile_cached(scope, code, &module, &origin)
+    let script = if code_cache_enabled() && !precise && !counters::precise(scope) {
+        compile_cached(scope, code, module, &origin)
     } else {
         v8::Script::compile(scope, code, Some(&origin))
-    };
-    let Some(script) = script else {
-        return;
     };
     crate::perf_profile::stop(
         t_compile,
         &crate::perf_profile::VITE_COMPILE,
         module.wrapped.len() as u64,
     );
-    if record_jos {
-        crate::jos_run::record_vite_module(&module, script.script_id());
-    }
-    record_location_map(&module.filename, module.map_bytes.as_deref());
-    note_for_frames(&module);
-    if let Some(function) = counters::bind(scope, &module, script) {
-        rv.set(function);
-    }
+    script
 }
 
 /// `__ttViteCompile(wrapped, filename, file, prefixLength, coverageMap) -> function`: compile

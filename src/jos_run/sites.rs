@@ -11,7 +11,10 @@ pub(crate) fn restore(scope: &mut PinScope, sites: Local<v8::Array>) {
         return;
     }
     for index in 0..sites.length() {
-        let Some(site) = sites.get_index(scope, index).and_then(|v| v.to_object(scope)) else {
+        let Some(site) = sites
+            .get_index(scope, index)
+            .and_then(|v| v.to_object(scope))
+        else {
             continue;
         };
         if let Some(plan) = plan_for(scope, site) {
@@ -33,7 +36,11 @@ fn plan_for(scope: &mut PinScope, site: Local<Object>) -> Option<Arc<Plan>> {
     counters::plan_for_name(scope, &file)
 }
 
-fn call<'s>(scope: &mut PinScope<'s, '_>, site: Local<Object>, key: &str) -> Option<Local<'s, Value>> {
+fn call<'s>(
+    scope: &mut PinScope<'s, '_>,
+    site: Local<Object>,
+    key: &str,
+) -> Option<Local<'s, Value>> {
     let name = v8::String::new(scope, key)?;
     let method = Local::<v8::Function>::try_from(site.get(scope, name.into())?).ok()?;
     method.call(scope, site.into(), &[])
@@ -41,7 +48,10 @@ fn call<'s>(scope: &mut PinScope<'s, '_>, site: Local<Object>, key: &str) -> Opt
 
 fn number(scope: &mut PinScope, site: Local<Object>, key: &str) -> Option<u32> {
     let value = call(scope, site, key)?;
-    value.is_uint32().then(|| value.uint32_value(scope)).flatten()
+    value
+        .is_uint32()
+        .then(|| value.uint32_value(scope))
+        .flatten()
 }
 
 fn restore_site(scope: &mut PinScope, site: Local<Object>, plan: &Plan) -> Option<()> {
@@ -50,7 +60,11 @@ fn restore_site(scope: &mut PinScope, site: Local<Object>, plan: &Plan) -> Optio
     let (delta, absolute) = plan.corrections(line, col);
     if delta != 0 {
         let text = site.to_string(scope)?.to_rust_string_lossy(scope);
-        let fixed = text.replacen(&format!(":{line}:{col}"), &format!(":{line}:{}", col - delta), 1);
+        let fixed = text.replacen(
+            &format!(":{line}:{col}"),
+            &format!(":{line}:{}", col - delta),
+            1,
+        );
         let fixed = v8::String::new(scope, &fixed)?;
         constant(scope, site, "toString", fixed.into());
         set_number(scope, site, "getColumnNumber", col - delta);
@@ -58,6 +72,10 @@ fn restore_site(scope: &mut PinScope, site: Local<Object>, plan: &Plan) -> Optio
     if let Some(pos) = number(scope, site, "getPosition") {
         set_number(scope, site, "getPosition", pos.saturating_sub(absolute));
     }
+    restore_enclosing(scope, site, plan)
+}
+
+fn restore_enclosing(scope: &mut PinScope, site: Local<Object>, plan: &Plan) -> Option<()> {
     let line = number(scope, site, "getEnclosingLineNumber")?;
     let col = number(scope, site, "getEnclosingColumnNumber")?;
     let (delta, _) = plan.corrections(line, col);
@@ -75,7 +93,12 @@ fn set_number(scope: &mut PinScope, site: Local<Object>, key: &str, number: u32)
 fn constant(scope: &mut PinScope, site: Local<Object>, key: &str, value: Local<Value>) {
     let key = v8::String::new(scope, key).unwrap();
     if let Some(function) = v8::Function::builder(return_value).data(value).build(scope) {
-        site.define_own_property(scope, key.into(), function.into(), v8::PropertyAttribute::DONT_ENUM);
+        site.define_own_property(
+            scope,
+            key.into(),
+            function.into(),
+            v8::PropertyAttribute::DONT_ENUM,
+        );
     }
 }
 

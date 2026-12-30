@@ -8367,7 +8367,7 @@ fn compile_cjs_module<'s>(
     // A named origin (the entry file, framed app modules) shares the bytecode cache: the
     // cached data does not depend on the script's name, and V8 rejects a mismatch safely.
     let precise = start_native_coverage(tc, abs);
-    let compiled = if code_cache_enabled() && !precise {
+    let compiled = if code_cache_enabled() && !precise && !crate::jos_run::counters::precise(tc) {
         compile_cjs_cached(tc, code, module, origin.as_ref())
     } else {
         match &origin {
@@ -8403,7 +8403,10 @@ fn compile_cjs_module<'s>(
 /// Native app code reached through require or import inside a Vite run uses V8's
 /// own counters. Dependency bytecode remains cacheable on either path.
 fn start_native_coverage(scope: &mut v8::PinScope, abs: &Path) -> bool {
-    if !crate::jos_run::counters::enabled() || !is_app_source_path(abs) {
+    if !crate::jos_run::counters::enabled()
+        || !is_app_source_path(abs)
+        || !crate::jos_run::eligible(&abs.to_string_lossy())
+    {
         return false;
     }
     crate::jos_run::counters::start_fallback(scope);
@@ -11085,7 +11088,8 @@ fn compile_shared_esm_module<'s>(
         Some(bytes) => v8::String::new_external_onebyte_static(scope, bytes)?,
         None => v8::String::new(scope, &shared.raw)?,
     };
-    let cached_bytes = if code_cache_enabled() {
+    let cache = code_cache_enabled() && !crate::jos_run::counters::precise(scope);
+    let cached_bytes = if cache {
         shared.code_cache.read().unwrap().clone()
     } else {
         None
@@ -11134,7 +11138,7 @@ fn compile_shared_esm_module<'s>(
     }
     let mut source = sc::Source::new(code, Some(origin));
     let m = compile_graph_module(scope, abs, &mut source)?;
-    if code_cache_enabled() {
+    if cache {
         let unbound = v8::Global::new(scope, m.get_unbound_module_script(scope));
         PENDING_ESM_CODE_CACHES.with(|p| p.borrow_mut().push((Arc::clone(shared), unbound, None)));
     }
@@ -13688,7 +13692,12 @@ fn native_call_site(
                 .map(|n| n.to_rust_string_lossy(scope))
                 .unwrap_or_default();
             let line = frame.get_line_number();
-            let column = crate::jos_run::counters::column(scope, frame.get_script_id(), line, frame.get_column());
+            let column = crate::jos_run::counters::column(
+                scope,
+                frame.get_script_id(),
+                line,
+                frame.get_column(),
+            );
             crate::location::resolve(&name, line, column)
         })
     });
@@ -16682,6 +16691,23 @@ impl Drop for FreshBackendCleanup {
     }
 }
 
+/// An isolate takes either precise coverage of the entire graph, or source
+/// counters with precise ranges only for the scripts that need them.
+fn take_coverage(scope: &mut v8::PinScope, file: &Path, collector: Option<&mut crate::coverage::Collector>) {
+    let Some(c) = collector else {
+        return crate::jos_run::counters::flush(scope, file);
+    };
+    let Some(json) = c.take() else {
+        return;
+    };
+    if crate::jos_run::enabled() {
+        crate::jos_run::record_coverage(file, &json);
+    }
+    if crate::coverage::enabled() {
+        coverage_accumulate(&json);
+    }
+}
+
 /// Fresh path: run one file in its own isolate booted from the framework snapshot.
 fn run_test_file_isolated(entry_abs: &Path, plan: &EntryPlan) -> Result<TestReport, String> {
     let _profile = runtime_profile(entry_abs).enter();
@@ -16712,6 +16738,7 @@ fn run_test_file_isolated(entry_abs: &Path, plan: &EntryPlan) -> Result<TestRepo
     let scope = &mut v8::ContextScope::new(scope, context);
     let global = context.global(scope);
     install_natives(scope, global);
+    crate::jos_run::counters::begin(scope);
     // Begin precise coverage now — captures module-load + test-execution counts.
     if let Some(c) = collector.as_mut() {
         c.start(context);
@@ -16738,27 +16765,10 @@ fn run_test_file_isolated(entry_abs: &Path, plan: &EntryPlan) -> Result<TestRepo
         log_heap(scope, entry_abs, false);
     }
 
-    // Coverage: read out V8's precise counts for everything this file executed, then map the
-    // byte ranges back to original source lines. Done before teardown (isolate still alive).
+    take_coverage(scope, entry_abs, collector.as_mut());
     if let Some(c) = collector.as_mut() {
-        let t_take = crate::perf_profile::start();
-        let taken = c.take();
-        crate::perf_profile::stop(
-            t_take,
-            &crate::perf_profile::COLLECTOR_TAKE,
-            taken.as_ref().map(|s| s.len() as u64).unwrap_or(0),
-        );
-        if let Some(json) = taken {
-            if crate::jos_run::enabled() {
-                crate::jos_run::record_coverage(entry_abs, &json);
-            }
-            if crate::coverage::enabled() {
-                coverage_accumulate(&json);
-            }
-        }
         c.stop(context);
     }
-    crate::jos_run::counters::flush(scope, entry_abs);
     crate::jos_run::counters::stop_fallback(scope);
     crate::jos_run::reset_scripts();
     drop(collector); // drop the inspector while the isolate + scope are still alive
@@ -17263,6 +17273,7 @@ fn run_test_file_reused(entry_abs: &Path, plan: &EntryPlan) -> Result<TestReport
 
         prepare_reused_context(scope, global, first_file);
         if first_file {
+            crate::jos_run::counters::begin(scope);
             REUSE_COLLECTOR.with(|c| {
                 if let Some(c) = c.borrow_mut().as_mut() {
                     c.start(context);
@@ -17283,28 +17294,7 @@ fn run_test_file_reused(entry_abs: &Path, plan: &EntryPlan) -> Result<TestReport
         let result = run_reused_file(scope, global, entry_abs, first_file, plan);
         drop_pending_code_caches();
 
-        crate::jos_run::counters::flush(scope, entry_abs);
-        // Per-file V8 precise coverage flush on reused isolates: takePreciseCoverage returns
-        // block counts accumulated during this file and resets V8's counters for the next file.
-        REUSE_COLLECTOR.with(|c| {
-            if let Some(c) = c.borrow_mut().as_mut() {
-                let t_take = crate::perf_profile::start();
-                let taken = c.take();
-                crate::perf_profile::stop(
-                    t_take,
-                    &crate::perf_profile::COLLECTOR_TAKE,
-                    taken.as_ref().map(|s| s.len() as u64).unwrap_or(0),
-                );
-                if let Some(json) = taken {
-                    if crate::jos_run::enabled() {
-                        crate::jos_run::record_coverage(entry_abs, &json);
-                    }
-                    if crate::coverage::enabled() {
-                        coverage_accumulate(&json);
-                    }
-                }
-            }
-        });
+        REUSE_COLLECTOR.with(|c| take_coverage(scope, entry_abs, c.borrow_mut().as_mut()));
 
         // Heap guard. A file that hit the limit was terminated mid-run: report the OOM and throw
         // the isolate away. Otherwise a reused isolate only ever gets bigger (every file's module
@@ -17395,22 +17385,8 @@ pub fn end_worker_reuse() {
         return;
     }
     crate::perf_profile::REUSE_TEARDOWN.inc();
-    REUSE_COLLECTOR.with(|c| {
-        if let Some(mut collector) = c.borrow_mut().take() {
-            REUSE_ISO.with(|iso_cell| {
-                if let Some(isolate) = iso_cell.borrow_mut().as_mut() {
-                    v8::scope!(let scope, isolate);
-                    if let Some(ctx) = REUSE_CTX.with(|ctx_cell| {
-                        ctx_cell.borrow().as_ref().map(|g| v8::Local::new(scope, g))
-                    }) {
-                        collector.stop(ctx);
-                    }
-                }
-            });
-            drop(collector);
-        }
-    });
-    if crate::jos_run::counters::enabled() {
+    let mut collector = REUSE_COLLECTOR.with(|c| c.borrow_mut().take());
+    if collector.is_some() || crate::jos_run::counters::enabled() {
         REUSE_ISO.with(|cell| {
             let mut borrowed = cell.borrow_mut();
             let isolate = borrowed.as_mut().unwrap();
@@ -17418,12 +17394,16 @@ pub fn end_worker_reuse() {
             REUSE_CTX.with(|ctx| {
                 if let Some(ctx) = ctx.borrow().as_ref() {
                     let context = v8::Local::new(scope, ctx);
+                    if let Some(c) = collector.as_mut() {
+                        c.stop(context);
+                    }
                     let scope = &mut v8::ContextScope::new(scope, context);
                     crate::jos_run::counters::stop_fallback(scope);
                 }
             });
         });
     }
+    drop(collector);
     crate::jos_run::reset_scripts();
     clear_registry();
     // Globals: drop them while the isolate is still alive (a recycled isolate is followed by more

@@ -1,10 +1,9 @@
 //! Counter arrays live as long as their isolate, including calls through an old
 //! closure after vi.resetModules(). A fresh retry has its own isolate and arrays.
-use super::{push_json_str, Source, SCRIPTS};
+use super::{Source, SCRIPTS};
 use crate::coverage::Collector;
 use crate::vite_host::InlinedModule;
 use std::collections::HashMap;
-use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -24,10 +23,11 @@ pub(crate) fn recordable(file: &str, filename: &str) -> bool {
         && !file.contains("\\node_modules\\")
         && !filename.contains('?')
         && !filename.starts_with('\0')
+        && super::eligible(file)
 }
 
-pub(crate) fn prepare(file: &str, filename: &str, code: &str) -> Option<(String, Arc<Plan>)> {
-    if !enabled() || !recordable(file, filename) || !super::eligible(file) {
+pub(crate) fn prepare(record: bool, code: &str) -> Option<(String, Arc<Plan>)> {
+    if !record || !enabled() {
         return None;
     }
     Plan::build(code).map(|(script, plan)| (script, Arc::new(plan)))
@@ -43,12 +43,12 @@ struct Instance {
     plan: Arc<Plan>,
     store: v8::SharedRef<v8::BackingStore>,
     source: Arc<Source>,
-    url: String,
+    module: Arc<InlinedModule>,
 }
 
 pub(crate) fn bind<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    module: &InlinedModule,
+    module: &Arc<InlinedModule>,
     script: v8::Local<'s, v8::Script>,
 ) -> Option<v8::Local<'s, v8::Value>> {
     let function = script.run(scope)?;
@@ -56,23 +56,74 @@ pub(crate) fn bind<'s>(
         return Some(function);
     };
     let id = script.script_id();
-    let source = SCRIPTS.with(|s| s.borrow_mut().remove(&id)).expect("recorded Vite source");
-    if scope.get_slot::<Scripts>().is_none() {
-        scope.set_slot(Scripts::default());
-    }
+    let source = SCRIPTS
+        .with(|s| s.borrow_mut().remove(&id))
+        .expect("recorded Vite source");
     let buffer = buffer_for(scope, id, plan.slots);
     let array = v8::Float64Array::new(scope, buffer, 0, plan.slots)?;
-    let scripts = scope.get_slot_mut::<Scripts>().unwrap();
+    if scope.get_slot::<Scripts>().is_some_and(|s| s.by_id.is_empty()) {
+        install_function_source(scope, function)?;
+    }
+    let Some(scripts) = scope.get_slot_mut::<Scripts>() else {
+        return call_factory(scope, function, array);
+    };
     scripts.by_name.insert(module.filename.clone(), id);
-    scripts.by_id.insert(id, Instance {
-        plan: Arc::clone(plan),
-        store: buffer.get_backing_store(),
-        source,
-        url: module.filename.clone(),
-    });
+    scripts.by_id.insert(
+        id,
+        Instance {
+            plan: Arc::clone(plan),
+            store: buffer.get_backing_store(),
+            source,
+            module: Arc::clone(module),
+        },
+    );
+    call_factory(scope, function, array)
+}
+
+fn call_factory<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    function: v8::Local<'s, v8::Value>,
+    array: v8::Local<'s, v8::Float64Array>,
+) -> Option<v8::Local<'s, v8::Value>> {
     let factory = v8::Local::<v8::Function>::try_from(function).ok()?;
     let receiver = v8::undefined(scope);
     factory.call(scope, receiver.into(), &[array.into()])
+}
+
+/// A serialized function can be snapshotted or evaluated outside its original
+/// closure. Keep the private counter binding out of Function.prototype.toString.
+fn install_function_source(scope: &mut v8::PinScope, factory: v8::Local<v8::Value>) -> Option<()> {
+    let factory = factory.to_object(scope)?;
+    let prototype = factory.get_prototype(scope)?.to_object(scope)?;
+    let key = v8::String::new(scope, "toString")?;
+    let original = prototype.get(scope, key.into())?;
+    let function = v8::Function::builder(function_source)
+        .constructor_behavior(v8::ConstructorBehavior::Throw)
+        .data(original)
+        .build(scope)?;
+    function.set_name(key);
+    prototype.set(scope, key.into(), function.into())?;
+    Some(())
+}
+
+fn function_source(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
+    let Ok(original) = v8::Local::<v8::Function>::try_from(args.data()) else { return };
+    let receiver: v8::Local<v8::Value> = args.this().into();
+    let Some(text) = original.call(scope, receiver, &[]) else { return };
+    rv.set(text);
+    let Ok(function) = v8::Local::<v8::Function>::try_from(receiver) else { return };
+    let id = function.script_id();
+    let Some(script) = scope.get_slot::<Scripts>().and_then(|s| s.by_id.get(&id)) else { return };
+    let module = Arc::clone(&script.module);
+    let plan = Arc::clone(&script.plan);
+    let text = text.to_rust_string_lossy(scope);
+    if let Some(source) = plan.original_function(&module.wrapped, &text) {
+        rv.set(v8::String::new(scope, source).unwrap().into());
+    }
 }
 
 /// Re-evaluating the same cached V8 script can give us its previous id. Keep
@@ -100,30 +151,33 @@ impl Instance {
         counts.clear();
         // No JS is running. Float64 avoids a 32-bit counter wrapping to zero.
         // The run-unit reader accepts u32, so saturate on conversion.
-        for bytes in self.store.chunks_exact(8) {
+        for bytes in self.store.as_chunks::<8>().0 {
             let value = f64::from_ne_bytes(std::array::from_fn(|i| bytes[i].replace(0)));
             counts.push(value as u32);
         }
-        if out.last() != Some(&b'[') {
-            out.push(b',');
-        }
-        write!(out, r#"{{"script_id":"{id}","url":"#).unwrap();
-        push_json_str(out, &self.url);
-        out.extend_from_slice(br#","path":"#);
-        push_json_str(out, &self.source.path);
-        out.extend_from_slice(br#","transformed_sha256":"#);
-        push_json_str(out, &self.source.transformed_sha256);
-        out.extend_from_slice(br#","functions":"#);
-        self.plan.write_functions(out, counts);
-        out.push(b'}');
+        self.source.write_script(out, id, &self.module.filename, |out| {
+            self.plan.write_functions(out, counts)
+        });
     }
+}
+
+/// Only test isolates own coverage. In particular, the global setup realm never
+/// starts an inspector that would outlive its context at process teardown.
+pub(crate) fn begin(scope: &mut v8::PinScope) {
+    if enabled() {
+        scope.set_slot(Scripts::default());
+    }
+}
+
+pub(crate) fn precise(scope: &v8::PinScope) -> bool {
+    scope.get_slot::<Collector>().is_some()
 }
 
 // A native require/import or a script outside the parser grammar still needs
 // genuine V8 ranges. Start before that script compiles and only keep the ids
 // left in SCRIPTS. Vite counters have already moved to the isolate's Scripts.
 pub(crate) fn start_fallback(scope: &mut v8::PinScope) {
-    if !enabled() || scope.get_slot::<Collector>().is_some() {
+    if !has_scripts(scope) || precise(scope) {
         return;
     }
     let mut collector = Collector::new(scope);
@@ -142,7 +196,7 @@ pub(crate) fn flush(scope: &mut v8::PinScope, file: &Path) {
         return;
     }
     let mut collector = scope.remove_slot::<Collector>();
-    let raw = collector.as_mut().and_then(Collector::take);
+    let raw = collector.as_mut().map(|c| c.take().expect("missing V8 coverage response"));
     if let Some(collector) = collector {
         scope.set_slot(collector);
     }
@@ -158,7 +212,9 @@ pub(crate) fn flush(scope: &mut v8::PinScope, file: &Path) {
 }
 
 pub(crate) fn column(scope: &v8::PinScope, id: usize, line: usize, col: usize) -> usize {
-    let instance = scope.get_slot::<Scripts>().and_then(|s| s.by_id.get(&(id as i32)));
+    let instance = scope
+        .get_slot::<Scripts>()
+        .and_then(|s| s.by_id.get(&(id as i32)));
     let Some(instance) = instance else { return col };
     col.saturating_sub(instance.plan.corrections(line as u32, col as u32).0 as usize)
 }

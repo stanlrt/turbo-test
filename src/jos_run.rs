@@ -8,7 +8,9 @@ mod plan;
 mod probes;
 pub(crate) mod sites;
 
-use serde_json::{json, Value};
+use serde::Deserialize;
+use serde_json::{json, value::RawValue, Value};
+use std::borrow::Cow;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
@@ -61,7 +63,7 @@ fn rel(path: &Path) -> String {
         .replace('\\', "/")
 }
 
-fn eligible(file: &str) -> bool {
+pub(crate) fn eligible(file: &str) -> bool {
     let abs = Path::new(file);
     let root = repo_root();
     (root.as_os_str().is_empty() || abs.starts_with(root)) && !file.contains('?') && abs.is_file()
@@ -77,7 +79,7 @@ pub(crate) struct SavedScripts(HashMap<i32, Arc<Source>>);
 static SOURCES: OnceLock<Mutex<HashMap<String, Value>>> = OnceLock::new();
 static EMPTY_SHAS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 static ARTEFACT_SHAS: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
-static VITE_SOURCES: OnceLock<RwLock<HashMap<usize, Option<Arc<Source>>>>> = OnceLock::new();
+static VITE_SOURCES: OnceLock<RwLock<HashMap<usize, Arc<Source>>>> = OnceLock::new();
 static EVENTS: OnceLock<Mutex<Vec<Value>>> = OnceLock::new();
 thread_local! {
     /// script id → source, for this worker's current isolate.
@@ -96,7 +98,7 @@ fn artefact_shas() -> &'static Mutex<HashMap<String, String>> {
     ARTEFACT_SHAS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn vite_sources() -> &'static RwLock<HashMap<usize, Option<Arc<Source>>>> {
+fn vite_sources() -> &'static RwLock<HashMap<usize, Arc<Source>>> {
     VITE_SOURCES.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
@@ -151,7 +153,7 @@ fn write_artefact(dir: &Path, rel_name: &str, bytes: &[u8], sha: &str) {
 pub(crate) fn record_vite_module(module: &crate::vite_host::InlinedModule, script_id: i32) {
     let Some(dir) = dir() else { return };
     if module.jos_recorded.load(Ordering::Acquire) {
-        if let Some(Some(src)) = vite_sources().read().unwrap().get(&module.handle).cloned() {
+        if let Some(src) = vite_sources().read().unwrap().get(&module.handle).cloned() {
             SCRIPTS.with(|s| {
                 s.borrow_mut().insert(script_id, src);
             });
@@ -160,12 +162,6 @@ pub(crate) fn record_vite_module(module: &crate::vite_host::InlinedModule, scrip
     }
 
     let abs = Path::new(&module.file);
-    if module.counters.is_none() && !eligible(&module.file) {
-        vite_sources().write().unwrap().insert(module.handle, None);
-        module.jos_recorded.store(true, Ordering::Release);
-        return;
-    }
-
     let path = rel(abs);
     let src = Arc::new(Source {
         path: path.clone(),
@@ -217,7 +213,7 @@ pub(crate) fn record_vite_module(module: &crate::vite_host::InlinedModule, scrip
     vite_sources()
         .write()
         .unwrap()
-        .insert(module.handle, Some(Arc::clone(&src)));
+        .insert(module.handle, Arc::clone(&src));
     module.jos_recorded.store(true, Ordering::Release);
     SCRIPTS.with(|s| {
         s.borrow_mut().insert(script_id, src);
@@ -326,189 +322,61 @@ pub(crate) fn restore_scripts(saved: SavedScripts) {
 
 static COVERAGE_SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-// Fast byte-level scanner for `Profiler.takePreciseCoverage` JSON: scans each `{...}` entry in
-// `"result":{"result":[...]}` without allocating `Value` trees for `node_modules` / framework
-// scripts whose `scriptId` is absent from `SCRIPTS`. Falls back to full `Value` parse if needed.
-fn skip_json_string(bytes: &[u8], mut i: usize) -> Option<usize> {
-    if bytes.get(i) != Some(&b'"') {
-        return None;
-    }
-    i += 1;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'\\' => i += 2,
-            b'"' => return Some(i + 1),
-            _ => i += 1,
-        }
-    }
-    None
+// Borrow the inspector's functions arrays. Parsing all the internal and dependency
+// functions into Value trees just to discard them costs more than the app data.
+#[derive(Deserialize)]
+struct Response<'a> {
+    #[serde(borrow)]
+    result: Coverage<'a>,
 }
 
-fn skip_ws(bytes: &[u8], mut i: usize) -> usize {
-    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-        i += 1;
-    }
-    i
+#[derive(Deserialize)]
+struct Coverage<'a> {
+    #[serde(borrow)]
+    result: Vec<Script<'a>>,
 }
 
-fn skip_json_value(bytes: &[u8], mut i: usize) -> Option<usize> {
-    i = skip_ws(bytes, i);
-    match *bytes.get(i)? {
-        b'"' => skip_json_string(bytes, i),
-        b'{' | b'[' => {
-            let mut depth = 0usize;
-            while i < bytes.len() {
-                match bytes[i] {
-                    b'"' => i = skip_json_string(bytes, i)?,
-                    b'{' | b'[' => {
-                        depth += 1;
-                        i += 1;
-                    }
-                    b'}' | b']' => {
-                        depth -= 1;
-                        i += 1;
-                        if depth == 0 {
-                            return Some(i);
-                        }
-                    }
-                    _ => i += 1,
-                }
-            }
-            None
+#[derive(Deserialize)]
+struct Script<'a> {
+    #[serde(rename = "scriptId")]
+    id: &'a str,
+    #[serde(borrow)]
+    url: Cow<'a, str>,
+    functions: &'a RawValue,
+}
+
+impl Source {
+    fn write_script(&self, out: &mut Vec<u8>, id: i32, url: &str, functions: impl FnOnce(&mut Vec<u8>)) {
+        if out.last() != Some(&b'[') {
+            out.push(b',');
         }
-        _ => {
-            while i < bytes.len()
-                && !matches!(bytes[i], b',' | b'}' | b']' | b' ' | b'\t' | b'\n' | b'\r')
-            {
-                i += 1;
-            }
-            Some(i)
-        }
+        write!(out, r#"{{"script_id":"{id}","url":"#).unwrap();
+        push_json_str(out, url);
+        out.extend_from_slice(br#","path":"#);
+        push_json_str(out, &self.path);
+        out.extend_from_slice(br#","transformed_sha256":"#);
+        push_json_str(out, &self.transformed_sha256);
+        out.extend_from_slice(br#","functions":"#);
+        functions(out);
+        out.push(b'}');
     }
 }
 
-fn extract_top_level_script_id(obj: &str) -> Option<i32> {
-    let bytes = obj.as_bytes();
-    let mut i = skip_ws(bytes, 0);
-    if bytes.get(i) != Some(&b'{') {
-        return None;
-    }
-    i += 1;
-    loop {
-        i = skip_ws(bytes, i);
-        if bytes.get(i) == Some(&b'}') {
-            return None;
-        }
-        let key_end = skip_json_string(bytes, i)?;
-        let key = &obj[i + 1..key_end - 1];
-        i = skip_ws(bytes, key_end);
-        if bytes.get(i) != Some(&b':') {
-            return None;
-        }
-        i = skip_ws(bytes, i + 1);
-        if key == "scriptId" && bytes.get(i) == Some(&b'"') {
-            let val_end = skip_json_string(bytes, i)?;
-            return obj[i + 1..val_end - 1].parse().ok();
-        }
-        i = skip_json_value(bytes, i)?;
-        i = skip_ws(bytes, i);
-        if bytes.get(i) == Some(&b',') {
-            i += 1;
+fn append_inspector(
+    out: &mut Vec<u8>,
+    raw: &str,
+    scripts: &HashMap<i32, Arc<Source>>,
+) -> serde_json::Result<()> {
+    let response: Response<'_> = serde_json::from_str(raw)?;
+    for script in response.result.result {
+        let Ok(id) = script.id.parse() else { continue };
+        if let Some(source) = scripts.get(&id) {
+            source.write_script(out, id, &script.url, |out| {
+                out.extend_from_slice(script.functions.get().as_bytes())
+            });
         }
     }
-}
-
-fn extract_script_fields(obj: &str) -> Option<(i32, &str, &str)> {
-    let bytes = obj.as_bytes();
-    let mut i = skip_ws(bytes, 0);
-    if bytes.get(i) != Some(&b'{') {
-        return None;
-    }
-    i += 1;
-    let mut script_id: Option<i32> = None;
-    let mut url_raw: Option<&str> = None;
-    let mut functions_raw: Option<&str> = None;
-    loop {
-        i = skip_ws(bytes, i);
-        if bytes.get(i) == Some(&b'}') {
-            return Some((script_id?, url_raw?, functions_raw?));
-        }
-        let key_end = skip_json_string(bytes, i)?;
-        let key = &obj[i + 1..key_end - 1];
-        i = skip_ws(bytes, key_end);
-        if bytes.get(i) != Some(&b':') {
-            return None;
-        }
-        i = skip_ws(bytes, i + 1);
-        let val_end = skip_json_value(bytes, i)?;
-        let val = &obj[i..val_end];
-        match key {
-            "scriptId" if bytes.get(i) == Some(&b'"') => {
-                script_id = obj[i + 1..val_end - 1].parse().ok();
-            }
-            "url" => url_raw = Some(val),
-            "functions" => functions_raw = Some(val),
-            _ => {}
-        }
-        if let (Some(sid), Some(url), Some(fns)) = (script_id, url_raw, functions_raw) {
-            return Some((sid, url, fns));
-        }
-        i = skip_ws(bytes, val_end);
-        if bytes.get(i) == Some(&b',') {
-            i += 1;
-        }
-    }
-}
-
-fn find_inner_result_array_start(json_text: &str) -> Option<usize> {
-    let bytes = json_text.as_bytes();
-    let mut i = skip_ws(bytes, 0);
-    if bytes.get(i) != Some(&b'{') {
-        return None;
-    }
-    i += 1;
-    loop {
-        i = skip_ws(bytes, i);
-        if bytes.get(i) == Some(&b'}') {
-            return None;
-        }
-        let key_end = skip_json_string(bytes, i)?;
-        let key = &json_text[i + 1..key_end - 1];
-        i = skip_ws(bytes, key_end);
-        if bytes.get(i) != Some(&b':') {
-            return None;
-        }
-        i = skip_ws(bytes, i + 1);
-        if key == "result" && bytes.get(i) == Some(&b'{') {
-            i += 1;
-            loop {
-                i = skip_ws(bytes, i);
-                if bytes.get(i) == Some(&b'}') {
-                    return None;
-                }
-                let ik_end = skip_json_string(bytes, i)?;
-                let ik = &json_text[i + 1..ik_end - 1];
-                i = skip_ws(bytes, ik_end);
-                if bytes.get(i) != Some(&b':') {
-                    return None;
-                }
-                i = skip_ws(bytes, i + 1);
-                if ik == "result" && bytes.get(i) == Some(&b'[') {
-                    return Some(i + 1);
-                }
-                i = skip_json_value(bytes, i)?;
-                i = skip_ws(bytes, i);
-                if bytes.get(i) == Some(&b',') {
-                    i += 1;
-                }
-            }
-        }
-        i = skip_json_value(bytes, i)?;
-        i = skip_ws(bytes, i);
-        if bytes.get(i) == Some(&b',') {
-            i += 1;
-        }
-    }
+    Ok(())
 }
 
 fn push_json_str(buf: &mut Vec<u8>, s: &str) {
@@ -529,59 +397,6 @@ fn coverage_start(seq: usize, file_rel: &str, project: &str, environment: &str) 
     buf
 }
 
-/// Fast raw-slice serialization of `coverage/{seq}.json`: skips `node_modules`/internal scripts via
-/// `SCRIPTS` lookup and splices matched `"url"` and `"functions"` JSON slices directly with zero
-/// `serde_json::Value` allocations. Returns `None` only on unexpected outer JSON shape.
-fn filter_coverage_bytes(
-    json_text: &str,
-    scripts_map: &HashMap<i32, Arc<Source>>,
-    seq: usize,
-    file_rel: &str,
-    project: &str,
-    environment: &str,
-) -> Option<Vec<u8>> {
-    let mut i = find_inner_result_array_start(json_text)?;
-    let bytes = json_text.as_bytes();
-    let mut buf = coverage_start(seq, file_rel, project, environment);
-    let mut first = true;
-    loop {
-        i = skip_ws(bytes, i);
-        if bytes.get(i) == Some(&b']') {
-            buf.extend_from_slice(b"]}");
-            return Some(buf);
-        }
-        let end = skip_json_value(bytes, i)?;
-        let entry_str = &json_text[i..end];
-        if let Some(id) = extract_top_level_script_id(entry_str) {
-            if let Some(source) = scripts_map.get(&id) {
-                if let Some((sid, url_raw, functions_raw)) = extract_script_fields(entry_str) {
-                    if !first {
-                        buf.push(b',');
-                    }
-                    first = false;
-                    buf.extend_from_slice(b"{\"script_id\":");
-                    push_json_str(&mut buf, &sid.to_string());
-                    buf.extend_from_slice(b",\"url\":");
-                    buf.extend_from_slice(url_raw.as_bytes());
-                    buf.extend_from_slice(b",\"path\":");
-                    push_json_str(&mut buf, &source.path);
-                    buf.extend_from_slice(b",\"transformed_sha256\":");
-                    push_json_str(&mut buf, &source.transformed_sha256);
-                    buf.extend_from_slice(b",\"functions\":");
-                    buf.extend_from_slice(functions_raw.as_bytes());
-                    buf.push(b'}');
-                } else {
-                    return None;
-                }
-            }
-        }
-        i = skip_ws(bytes, end);
-        if bytes.get(i) == Some(&b',') {
-            i += 1;
-        }
-    }
-}
-
 /// Raw `Profiler.takePreciseCoverage` result for one test file: keep the app scripts this
 /// worker compiled, with their path and transformed hash.
 pub fn record_coverage(file: &Path, json_text: &str) {
@@ -594,15 +409,11 @@ fn write_coverage(file: &Path, raw: Option<&str>, append: impl FnOnce(&mut Vec<u
     let seq = COVERAGE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let file_rel = rel(file);
     let (project, environment) = file_identity(file);
-    let mut bytes = match raw {
-        None => coverage_start(seq, &file_rel, &project, &environment),
-        Some(json_text) => {
-            let mut bytes = inspector_bytes(json_text, seq, &file_rel, &project, &environment);
-            // Reopen the scripts array to add modules measured by source counters.
-            bytes.truncate(bytes.len() - 2);
-            bytes
-        }
-    };
+    let mut bytes = coverage_start(seq, &file_rel, &project, &environment);
+    if let Some(raw) = raw {
+        SCRIPTS.with(|s| append_inspector(&mut bytes, raw, &s.borrow()))
+            .expect("invalid Profiler.takePreciseCoverage response");
+    }
     append(&mut bytes);
     bytes.extend_from_slice(b"]}");
     let cov_sha = hex(&bytes);
@@ -616,54 +427,6 @@ fn write_coverage(file: &Path, raw: Option<&str>, append: impl FnOnce(&mut Vec<u
         &crate::perf_profile::JOS_RECORD_COV,
         (raw.map_or(0, str::len) + bytes.len()) as u64,
     );
-}
-
-fn inspector_bytes(
-    json_text: &str,
-    seq: usize,
-    file_rel: &str,
-    project: &str,
-    environment: &str,
-) -> Vec<u8> {
-    SCRIPTS
-        .with(|s| {
-            let s = s.borrow();
-            filter_coverage_bytes(json_text, &s, seq, file_rel, project, environment)
-        })
-        .unwrap_or_else(|| {
-            let scripts: Vec<Value> = SCRIPTS.with(|s| {
-                let s = s.borrow();
-                let parsed: Value = serde_json::from_str(json_text).unwrap_or(Value::Null);
-                let result = parsed["result"]["result"]
-                    .as_array()
-                    .cloned()
-                    .unwrap_or_default();
-                result
-                    .into_iter()
-                    .filter_map(|mut script| {
-                        let id: i32 = script["scriptId"].as_str()?.parse().ok()?;
-                        let source = s.get(&id)?;
-                        let functions = script["functions"].take();
-                        Some(json!({
-                            "script_id": id.to_string(),
-                            "url": script["url"],
-                            "path": source.path,
-                            "transformed_sha256": source.transformed_sha256,
-                            "functions": functions,
-                        }))
-                    })
-                    .collect()
-            });
-            let mut bytes = coverage_start(seq, file_rel, project, environment);
-            for (i, script) in scripts.iter().enumerate() {
-                if i != 0 {
-                    bytes.push(b',');
-                }
-                serde_json::to_writer(&mut bytes, script).unwrap();
-            }
-            bytes.extend_from_slice(b"]}");
-            bytes
-        })
 }
 
 fn file_identity(file: &Path) -> (String, String) {
@@ -979,8 +742,9 @@ mod tests {
             }),
         );
         let raw = r#"{"id":2,"result":{"result":[{"scriptId":"10","url":"file:///repo/node_modules/x.js","functions":[{"functionName":"ignored","ranges":[{"startOffset":0,"endOffset":10,"count":1}],"isBlockCoverage":true}]},{"scriptId":"42","url":"file:///repo/src/app.ts","functions":[{"functionName":"f","ranges":[{"startOffset":0,"endOffset":5,"count":3}],"isBlockCoverage":true}]}]}}"#;
-        let bytes =
-            filter_coverage_bytes(raw, &scripts, 7, "src/app.test.ts", "proj", "node").unwrap();
+        let mut bytes = coverage_start(7, "src/app.test.ts", "proj", "node");
+        append_inspector(&mut bytes, raw, &scripts).unwrap();
+        bytes.extend_from_slice(b"]}");
         let parsed: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(parsed["seq"], 7);
         assert_eq!(parsed["file"], "src/app.test.ts");
@@ -993,6 +757,6 @@ mod tests {
         assert_eq!(list[0]["path"], "src/app.ts");
         assert_eq!(list[0]["transformed_sha256"], "deadbeef");
         assert_eq!(list[0]["functions"][0]["functionName"], "f");
-        assert!(filter_coverage_bytes("not json", &scripts, 0, "a", "p", "node").is_none());
+        assert!(append_inspector(&mut bytes, "not json", &scripts).is_err());
     }
 }

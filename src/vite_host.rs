@@ -808,6 +808,7 @@ pub struct InlinedModule {
     pub map_bytes: Option<Vec<u8>>,
     pub code_cache: RwLock<Option<Arc<[u8]>>>,
     pub jos_recorded: AtomicBool,
+    pub(crate) record_jos: bool,
     pub(crate) counters: Option<Arc<crate::jos_run::counters::Plan>>,
 }
 
@@ -1004,20 +1005,23 @@ fn canonical_fetch_importer<'a>(url: &str, importer: &'a str) -> &'a str {
     }
 }
 
-fn build_inlined_module(
-    handle: usize,
-    owner: (String, String),
-    id: String,
-    file: String,
-    code: &str,
-    coverage_map: Option<&Value>,
-) -> Arc<InlinedModule> {
-    let filename = id.strip_prefix("mock:").unwrap_or(&id).to_string();
+fn intern_module(key: ModIdKey, file: &str, code: &str, coverage_map: Option<&Value>) -> usize {
+    if let Some(&handle) = modules_by_id().read().unwrap().get(&key) {
+        return handle;
+    }
+
+    // Parsing the transform must not block workers fetching unrelated modules.
+    let filename = key.2.strip_prefix("mock:").unwrap_or(&key.2).to_string();
+    let record_jos = crate::jos_run::counters::recordable(file, &filename);
     let is_empty_code = code.trim().is_empty();
-    let (wrapped_string, counters) = match crate::jos_run::counters::prepare(&file, &filename, code) {
+    let (wrapped_string, counters) = match crate::jos_run::counters::prepare(record_jos, code) {
         Some((wrapped, plan)) => (wrapped, Some(plan)),
         None => (format!("{CODE_DEFINITION}{code}{CODE_SUFFIX}"), None),
     };
+    let mut by_id = modules_by_id().write().unwrap();
+    if let Some(&handle) = by_id.get(&key) {
+        return handle;
+    }
     let (wrapped, one_byte): (Cow<'static, str>, Option<&'static [u8]>) =
         if wrapped_string.is_ascii() {
             let leaked: &'static str = Box::leak(wrapped_string.into_boxed_str());
@@ -1039,22 +1043,29 @@ fn build_inlined_module(
     } else {
         None
     };
-    Arc::new(InlinedModule {
+    let mut list = modules_list().write().unwrap();
+    let handle = list.len();
+    list.push(Arc::new(InlinedModule {
         handle,
-        owner,
-        id,
-        file,
+        owner: (key.0.clone(), key.1.clone()),
+        id: key.2.clone(),
+        file: file.to_string(),
+        record_jos,
         filename,
         wrapped,
         one_byte,
-        prefix_len: counters.as_ref().map_or(CODE_DEFINITION.len(), |p| p.prefix),
+        prefix_len: counters
+            .as_ref()
+            .map_or(CODE_DEFINITION.len(), |p| p.prefix),
         counters,
         is_empty_code,
         transformed_sha256,
         map_bytes,
         code_cache: RwLock::new(None),
         jos_recorded: AtomicBool::new(false),
-    })
+    }));
+    by_id.insert(key, handle);
+    handle
 }
 
 pub fn fetch_module_structured(
@@ -1154,7 +1165,11 @@ fn fetch_module_rpc(eff_project: String, env: &str, url: &str, importer: &str) -
     drop(guard);
     drop(slot);
 
-    let reply: Value = serde_json::from_str(&raw).map_err(|e| CachedViteError {
+    parse_fetch_reply(eff_project, env, url, &raw)
+}
+
+fn parse_fetch_reply(eff_project: String, env: &str, url: &str, raw: &str) -> FetchResult {
+    let reply: Value = serde_json::from_str(raw).map_err(|e| CachedViteError {
         name: None,
         message: format!(
             "unreadable Vite host reply to fetch {url}: {e}: {}",
@@ -1206,6 +1221,10 @@ fn fetch_module_rpc(eff_project: String, env: &str, url: &str, importer: &str) -
         });
     }
 
+    inlined_reply(eff_project, env, url, &reply)
+}
+
+fn inlined_reply(eff_project: String, env: &str, url: &str, reply: &Value) -> FetchResult {
     let id = reply
         .get("id")
         .and_then(Value::as_str)
@@ -1240,31 +1259,7 @@ fn fetch_module_rpc(eff_project: String, env: &str, url: &str, importer: &str) -
     let cov_map = reply.get("coverageMap");
 
     let mod_key = (eff_project, env.to_string(), id.clone());
-    let handle = {
-        let existing = modules_by_id().read().unwrap().get(&mod_key).copied();
-        if let Some(h) = existing {
-            h
-        } else {
-            let mut by_id = modules_by_id().write().unwrap();
-            if let Some(&h) = by_id.get(&mod_key) {
-                h
-            } else {
-                let mut list = modules_list().write().unwrap();
-                let h = list.len();
-                let module = build_inlined_module(
-                    h,
-                    (mod_key.0.clone(), mod_key.1.clone()),
-                    id.clone(),
-                    file.clone(),
-                    code,
-                    cov_map,
-                );
-                list.push(module);
-                by_id.insert(mod_key, h);
-                h
-            }
-        }
-    };
+    let handle = intern_module(mod_key, &file, code, cov_map);
     Ok(CachedFetch::Inlined {
         handle,
         id,

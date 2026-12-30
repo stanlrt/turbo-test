@@ -8,8 +8,11 @@ use std::fs;
 
 fn project(name: &str) -> Project {
     let p = Project::new(name);
-    std::os::unix::fs::symlink(common::repo_root().join("node_modules"), p.path("node_modules"))
-        .unwrap();
+    std::os::unix::fs::symlink(
+        common::repo_root().join("node_modules"),
+        p.path("node_modules"),
+    )
+    .unwrap();
     p.file("package.json", r#"{"name":"run-unit","type":"module"}"#);
     p.file(
         "vitest.config.js",
@@ -84,7 +87,9 @@ fn check_counts(p: &Project, file: &str, expected: &[(&str, u64)]) {
     let prefix = source["wrapper"]["prefix_utf16"].as_u64().unwrap();
     let code = fs::read_to_string(p.path(&format!("unit/sources/{sha}.js"))).unwrap();
     for &(marker, hits) in expected {
-        let pos = code.find(marker).unwrap_or_else(|| panic!("{marker} in {code}"));
+        let pos = code
+            .find(marker)
+            .unwrap_or_else(|| panic!("{marker} in {code}"));
         let offset = prefix + code[..pos].encode_utf16().count() as u64;
         assert_eq!(count(script, offset), hits, "{file}: {marker} in {code}");
     }
@@ -194,9 +199,83 @@ const id = (x: string) => x; it('sites', () => {
         let location = report["testResults"][0]["assertionResults"][0]["location"].clone();
         let updated = fs::read_to_string(path).unwrap();
         assert_eq!(location["line"], 4);
-        assert_eq!(updated.matches("toMatchInlineSnapshot(`").count(), 2, "{updated}");
+        assert_eq!(
+            updated.matches("toMatchInlineSnapshot(`").count(),
+            2,
+            "{updated}"
+        );
         (location, updated, json(&p, "positions.json"))
     };
     let plain = capture(false);
     assert_eq!(capture(true), plain);
+}
+
+#[test]
+fn methods_class_arms_and_serialized_functions_keep_their_semantics() {
+    let p = project("jos-methods");
+    p.file(
+        "app.ts",
+        r#"export const obj = {
+  get hidden() { return "getter body"; },
+  idle: function() { return "idle body"; },
+  twice(n) { return n * 2; }
+};
+export const choose = (yes) => yes ? class Selected {} : class Omitted {};
+export function anonymous(cls = class {}) { return cls.name; }
+export const serial = (n) => { const value = n + 2; return value; };
+"#,
+    );
+    p.file(
+        "t.test.ts",
+        r#"import { it, expect } from 'vitest';
+import { obj, choose, anonymous, serial } from './app';
+it('executes a copy outside the closure', () => {
+  expect(choose(true).name).toBe('Selected');
+  expect(anonymous()).toBe('cls');
+  expect(obj.twice(3)).toBe(6);
+  expect(obj.twice(4)).toBe(8);
+  const copy = new Function('return (' + serial.toString() + ')')();
+  expect(copy(3)).toBe(5);
+});"#,
+    );
+    run(&p, true, &["--reporter", "json"]);
+    check_counts(
+        &p,
+        "t.test.ts",
+        &[
+            ("get hidden", 0),
+            ("idle:", 0),
+            ("twice(", 2),
+            ("class Selected", 1),
+            ("class Omitted", 0),
+            ("n + 2", 0),
+        ],
+    );
+}
+
+#[test]
+fn fresh_isolate_records_vite_and_native_require_in_one_flush() {
+    let p = project("jos-mixed");
+    p.file("vitest.config.js", "export default { test: { isolate: true } };");
+    p.file("native.cjs", "module.exports = function add(n) { return n + 10; };");
+    p.file("app.ts", "export const twice = (n) => n * 2;");
+    p.file(
+        "t.test.ts",
+        r#"import { it, expect } from 'vitest';
+import { createRequire } from 'node:module';
+import { twice } from './app';
+const add = createRequire(import.meta.url)('./native.cjs');
+it('mixed', () => { expect(twice(add(2))).toBe(24); });"#,
+    );
+    run(&p, true, &["--reporter", "json"]);
+    check_counts(&p, "t.test.ts", &[("n * 2", 1)]);
+    let records = events(&p);
+    let mut coverage = records.iter().filter(|e| e["t"] == "coverage");
+    let first = coverage.next().unwrap()["path"].as_str().unwrap();
+    assert!(coverage.next().is_none());
+    let flush = json(&p, &format!("unit/{first}"));
+    let native = flush["scripts"].as_array().unwrap().iter().find(|s| s["path"] == "native.cjs").unwrap();
+    assert!(native["functions"].as_array().unwrap().iter().any(|f| {
+        f["functionName"] == "add" && f["ranges"][0]["count"] == 1
+    }), "{native}");
 }
