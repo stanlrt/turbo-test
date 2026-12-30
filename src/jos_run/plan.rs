@@ -1,6 +1,6 @@
 //! A Vite transform is shared across workers. Its counter layout and inverse column map
 //! are immutable too. Only the backing store holding the counts belongs to an isolate.
-use super::probes::{self, Probe, Probes};
+use super::probes::{self, Decision, Probe, Probes};
 use crate::vite_host::{CODE_DEFINITION, CODE_SUFFIX};
 use std::cmp::Reverse;
 use std::io::Write;
@@ -10,7 +10,7 @@ pub(crate) struct Plan {
     pub prefix: usize,
     pub slots: usize,
     lines: Vec<u32>,
-    decisions: Vec<probes::Decision>,
+    decisions: Vec<Decision>,
     shifts: Vec<Shift>,
     functions: Vec<Function>,
 }
@@ -76,13 +76,18 @@ impl Coordinates {
         (line as u32, offset - self.lines[line - 1] + 1)
     }
 
-    fn ranges(&self, probes: Vec<Probe>) -> Vec<Function> {
-        let mut ordered: Vec<_> = probes.into_iter().enumerate().collect();
-        ordered.sort_unstable_by_key(|(id, p)| (p.span.start, Reverse(p.span.end), *id));
+    fn ranges(&self, probes: &mut Probes) -> Vec<Function> {
+        let mut ordered: Vec<_> = probes
+            .slots
+            .iter()
+            .enumerate()
+            .map(|(slot, probe)| self.range(slot, probe))
+            .collect();
+        ordered.sort_unstable_by_key(|r| (r.start, Reverse(r.end), r.slot));
+        self.link_decisions(probes, &ordered);
         let mut functions: Vec<Function> = Vec::new();
         let mut stack: Vec<(Range, usize)> = Vec::new();
-        for (slot, probe) in ordered {
-            let mut range = self.range(slot, &probe);
+        for mut range in ordered {
             while stack
                 .last()
                 .is_some_and(|(parent, _)| parent.end <= range.start)
@@ -91,7 +96,7 @@ impl Coordinates {
             }
             let (parent, outer) = stack.last().copied().unwrap_or((range, 0));
             range.parent = parent.slot;
-            let index = match probe.function {
+            let index = match probes.slots[range.slot].function.take() {
                 Some(name) => {
                     functions.push(Function {
                         name,
@@ -105,6 +110,22 @@ impl Coordinates {
             stack.push((range, index));
         }
         functions
+    }
+
+    /// Both kinds of then arm are sampled one UTF-16 unit inside. That
+    /// can land on a nested decision, a function or even the statement
+    /// after an empty arm. Look up the innermost range at that position.
+    fn link_decisions(&self, probes: &mut Probes, ordered: &[Range]) {
+        // A sample can depend only on a later decision in traversal order.
+        probes.decisions.reverse();
+        for decision in &mut probes.decisions {
+            let arm = probes.slots[decision.then].span;
+            let at = CODE_DEFINITION.len() as u32 + self.utf16(arm.start) + 1;
+            let end = ordered.partition_point(|r| r.start <= at);
+            if let Some(r) = ordered[..end].iter().rev().find(|r| at < r.end) {
+                decision.sample = r.slot;
+            }
+        }
     }
 
     fn range(&self, slot: usize, probe: &Probe) -> Range {
@@ -128,7 +149,7 @@ impl Plan {
     /// The script evaluates to a factory. Its parameter is the private counter array.
     /// Calling the factory returns the original async wrapper with its usual parameters.
     pub fn build(code: &str) -> Option<(String, Self)> {
-        let probes = probes::collect(code)?;
+        let mut probes = probes::collect(code)?;
         let coords = Coordinates::new(code);
         let mut wrapped =
             CODE_DEFINITION.replacen("async ", &format!("{}=>async ", probes.name), 1);
@@ -139,8 +160,8 @@ impl Plan {
             prefix,
             slots: probes.slots.len(),
             shifts,
+            functions: coords.ranges(&mut probes),
             decisions: probes.decisions,
-            functions: coords.ranges(probes.slots),
             lines: coords.lines,
         };
         Some((wrapped, plan))
@@ -191,8 +212,11 @@ impl Plan {
     pub fn write_functions(&self, out: &mut Vec<u8>, counts: &mut [u32]) {
         // The consumer derives implicit else = whole - then. Each total
         // starts as the directly measured false count for this flush.
+        // A shared offset can undercount a taken arm. Conversely, calls
+        // to a retained function must never invent entries into its arm.
         for d in &self.decisions {
-            counts[d.total] = counts[d.total].saturating_add(counts[d.then]);
+            let taken = counts[d.then].min(counts[d.sample]);
+            counts[d.total] = counts[d.total].saturating_add(taken);
         }
         out.push(b'[');
         for function in &self.functions {

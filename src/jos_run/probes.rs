@@ -6,7 +6,6 @@ use oxc_ast::ast::*;
 use oxc_ast_visit::{walk, Visit};
 use oxc_parser::{ParseOptions, Parser};
 use oxc_span::{GetSpan, SourceType, Span};
-use std::collections::HashMap;
 
 pub(super) struct Probe {
     pub span: Span,
@@ -29,6 +28,7 @@ pub(super) struct Probes {
 pub(super) struct Decision {
     pub total: usize,
     pub then: usize,
+    pub sample: usize,
 }
 
 pub(super) fn collect(code: &str) -> Option<Probes> {
@@ -51,7 +51,6 @@ pub(super) fn collect(code: &str) -> Option<Probes> {
     probes.statement(Span::new(0, code.len() as u32), 0);
     probes.slots[0].function = Some(String::new());
     probes.visit_program(&parsed.program);
-    probes.link_decisions();
     Some(probes)
 }
 
@@ -156,24 +155,6 @@ impl Probes {
             let id = self.probe(span);
             self.wrap(span, format!("{{{}[{id}]++;", self.name), "}");
             id
-        }
-    }
-
-    /// Both kinds of arm are sampled at start + 1. In `{if (x)...}` that
-    /// lands on the nested decision. Resolve these dependencies inside out
-    /// so subtracting that exact sample recovers only real false paths.
-    fn link_decisions(&mut self) {
-        let mut totals = HashMap::new();
-        self.decisions.reverse();
-        for decision in &mut self.decisions {
-            let arm = self.slots[decision.then].span;
-            let sample = arm.start + 1;
-            if sample < arm.end {
-                if let Some(&total) = totals.get(&sample) {
-                    decision.then = total;
-                }
-            }
-            totals.insert(self.slots[decision.total].span.start, decision.total);
         }
     }
 
@@ -328,7 +309,11 @@ impl<'a> Visit<'a> for Probes {
             // an unbraced enclosing arm can still sample the "f".
             let at = node.span.start;
             let total = self.probe(Span::new(at, at + 1));
-            self.decisions.push(Decision { total, then });
+            self.decisions.push(Decision {
+                total,
+                then,
+                sample: then,
+            });
             let close = format!(")||({}[{total}]++,false))", self.name);
             self.wrap(node.test.span(), "((".into(), &close);
         }

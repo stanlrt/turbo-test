@@ -81,6 +81,31 @@ fn compact_nested_decisions_never_turn_a_throw_into_a_false_branch() {
     }
 }
 
+#[test]
+fn then_samples_can_hit_a_declaration_or_the_statement_after_an_empty_arm() {
+    let code = "if (a){function f(){}}if (b);if (c()) hit();";
+    let (_, plan) = Plan::build(code).unwrap();
+    let f = plan.functions[1].ranges[0].slot;
+    let [throwing, empty, outer] = plan.decisions.as_slice() else {
+        panic!("expected three decisions");
+    };
+    assert_eq!(outer.sample, f);
+    assert_eq!(empty.sample, throwing.total);
+    // Both then arms run once, but nobody calls f and c throws.
+    let mut counts = vec![0; plan.slots];
+    counts[0] = 1;
+    counts[outer.then] = 1;
+    counts[empty.then] = 1;
+    plan.write_functions(&mut Vec::new(), &mut counts);
+    assert_eq!(counts[outer.total], 0);
+    assert_eq!(counts[empty.total], 0);
+    // A later test calling a retained f never evaluates the outer if.
+    counts.fill(0);
+    counts[f] = 3;
+    plan.write_functions(&mut Vec::new(), &mut counts);
+    assert_eq!(counts[outer.total], 0);
+}
+
 fn sample(ranges: &[serde_json::Value], offset: u64) -> u64 {
     ranges
         .iter()

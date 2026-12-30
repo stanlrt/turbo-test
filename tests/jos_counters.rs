@@ -65,7 +65,7 @@ fn count(script: &Value, offset: u64) -> u64 {
     hits
 }
 
-fn check_counts(p: &Project, file: &str, expected: &[(&str, u64)]) {
+fn recorded_script(p: &Project, file: &str, module: &str) -> (Value, u64, String) {
     let records = events(p);
     let flush = records
         .iter()
@@ -77,7 +77,7 @@ fn check_counts(p: &Project, file: &str, expected: &[(&str, u64)]) {
         .as_array()
         .unwrap()
         .iter()
-        .find(|s| s["path"] == "app.ts")
+        .find(|s| s["path"] == module)
         .unwrap();
     let sha = script["transformed_sha256"].as_str().unwrap();
     let source = records
@@ -86,13 +86,44 @@ fn check_counts(p: &Project, file: &str, expected: &[(&str, u64)]) {
         .unwrap();
     let prefix = source["wrapper"]["prefix_utf16"].as_u64().unwrap();
     let code = fs::read_to_string(p.path(&format!("unit/sources/{sha}.js"))).unwrap();
+    (script.clone(), prefix, code)
+}
+
+fn check_counts(p: &Project, file: &str, expected: &[(&str, u64)]) {
+    let (script, prefix, code) = recorded_script(p, file, "app.ts");
     for &(marker, hits) in expected {
         let pos = code
             .find(marker)
             .unwrap_or_else(|| panic!("{marker} in {code}"));
         let offset = prefix + code[..pos].encode_utf16().count() as u64;
-        assert_eq!(count(script, offset), hits, "{file}: {marker} in {code}");
+        assert_eq!(count(&script, offset), hits, "{file}: {marker} in {code}");
     }
+}
+
+#[test]
+fn compact_braced_arms_distinguish_a_false_condition_from_a_throw() {
+    let p = project("jos-compact");
+    p.file(
+        "app.js",
+        "export function read(flag, get) { if (flag){if (get()) return 1;} return 0; }",
+    );
+    p.file(
+        "t.test.ts",
+        r#"import { it, expect } from 'vitest';
+import { read } from './app.js';
+it('counts only the real implicit else', () => {
+  expect(read(true, () => true)).toBe(1);
+  expect(read(false, () => true)).toBe(0);
+  expect(() => read(true, () => { throw new Error('stop'); })).toThrow('stop');
+});"#,
+    );
+    run(&p, true, &["--reporter", "json"]);
+    let (script, prefix, code) = recorded_script(&p, "t.test.ts", "app.js");
+    let at = |pos: usize| count(&script, prefix + code[..pos].encode_utf16().count() as u64);
+    let outer = code.find("if (flag)").unwrap();
+    let arm = outer + code[outer..].find('{').unwrap();
+    assert_eq!(at(outer), at(arm + 1) + 1, "{code}");
+    assert_eq!(at(code.find("if (get())").unwrap()), 1);
 }
 
 #[test]
