@@ -64,14 +64,18 @@ const __cryptoHkdfAsync = function hkdf(digest, ikm, salt, info, keylen, callbac
   __cryptoComplete(callback, [null, derived]);
 };
 
+function __cryptoScryptOption(opts, key, alias, fallback) {
+  return opts[key] ?? opts[alias] ?? fallback;
+}
+
 function __cryptoScryptParams(keylen, options) {
   if (typeof keylen !== 'number' || !Number.isInteger(keylen) || keylen < 0) {
     throw Object.assign(new RangeError('keylen must be a non-negative integer'), { code: 'ERR_OUT_OF_RANGE' });
   }
   const opts = options && typeof options === 'object' ? options : {};
-  const N = opts.cost ?? opts.N ?? 16384;
-  const r = opts.blockSize ?? opts.r ?? 8;
-  const p = opts.parallelization ?? opts.p ?? 1;
+  const N = __cryptoScryptOption(opts, 'cost', 'N', 16384);
+  const r = __cryptoScryptOption(opts, 'blockSize', 'r', 8);
+  const p = __cryptoScryptOption(opts, 'parallelization', 'p', 1);
   const maxmem = opts.maxmem ?? 32 * 1024 * 1024;
   return { N, r, p, maxmem };
 }

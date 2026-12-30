@@ -120,10 +120,13 @@ const __PerformanceObserverEntryList = class PerformanceObserverEntryList {
     return `PerformanceObserverEntryList ${__util.inspect(this.#entries, { ...options, depth: options.depth == null ? null : options.depth - 1 })}`;
   }
 };
-function __perfObservedTypes({ entryTypes, type } = {}) {
+function __perfValidateTypes(entryTypes, type) {
   if (entryTypes === undefined && type === undefined) throw __perfFail(TypeError, 'ERR_MISSING_ARGS', 'The "options.entryTypes" or "options.type" argument must be specified');
   if (entryTypes !== undefined && type !== undefined) throw __perfFail(TypeError, 'ERR_INVALID_ARG_VALUE', "The property 'options.entryTypes' options.entryTypes can not set with options.type together");
   if (entryTypes !== undefined && !Array.isArray(entryTypes)) throw __perfFail(TypeError, 'ERR_INVALID_ARG_TYPE', `The "options.entryTypes" property must be string[]. Received ${__bufferReceived(entryTypes)}`);
+}
+function __perfObservedTypes({ entryTypes, type } = {}) {
+  __perfValidateTypes(entryTypes, type);
   return (entryTypes || [type]).filter((name) => __perfObservable.includes(name));
 }
 const __PerformanceObserver = class PerformanceObserver {
@@ -144,10 +147,13 @@ const __PerformanceObserver = class PerformanceObserver {
     const entries = this.takeRecords();
     if (entries.length) this.#callback.call(this, new __PerformanceObserverEntryList(entries), this);
   }
-  observe(options) {
-    const types = __perfObservedTypes(options);
+  #setMode(options) {
     const mode = options.entryTypes ? 'multiple' : 'single';
     if ((this.#mode ??= mode) !== mode) throw new globalThis.DOMException(`PerformanceObserver can not change to ${mode} observation${mode === 'single' ? '' : 's'}`, 'InvalidModificationError');
+  }
+  observe(options) {
+    const types = __perfObservedTypes(options);
+    this.#setMode(options);
     if (options.entryTypes) this.#types.clear();
     for (const type of types) this.#types.add(type);
     if (this.#types.size) __perfObservers.add(this.#state);

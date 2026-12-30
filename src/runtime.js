@@ -522,13 +522,17 @@ function __fireMacroTimer(m) {
   __loop.firing = m;
   try { m.cb(); } catch (e) { __reportUncaught(e, m.cb); } finally { __loop.inImmediate = false; __loop.firing = firing; }
 }
-function __stepMacroPick(m, it) {
-  if (!m && !it) return null;
+function __internalTimerFirst(m, it) {
   // The earliest due wins, and the user's timer on a tie. An immediate, or a timer of 0 ms, goes in
   // the order of the calls: Node polls for finished I/O between two immediates, so a program that
   // sets one after the other does not hold up its file operations.
-  const inCallOrder = m && (m.immediate || m.ord > m.due);
-  const useInternal = it && (!m || it.due < m.due || (inCallOrder && it.due === m.due && it.id < m.seq));
+  if (!m || it.due < m.due) return true;
+  const inCallOrder = m.immediate || m.ord > m.due;
+  return inCallOrder && it.due === m.due && it.id < m.seq;
+}
+function __stepMacroPick(m, it) {
+  if (!m && !it) return null;
+  const useInternal = it && __internalTimerFirst(m, it);
   return { useInternal, due: useInternal ? it.due : m.due, left: () => (useInternal ? 0 : __notReadyFor(m)) };
 }
 // While the drive loop waits on a real handle (a socket, a child process) the clock follows real
@@ -2263,15 +2267,16 @@ globalThis.__pathToFileURL = (p) => {
   url.pathname = resolved.replace(/[\x00-\x20"#%<>?[\\\]^`{|}~\x7f]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0'));
   return url;
 };
+function __posixDirname(p) {
+  const raw = String(p);
+  const s = raw.replace(/\/+$/, '');
+  if (s === '') return raw.startsWith('/') ? '/' : '.';
+  const i = s.lastIndexOf('/');
+  if (i < 0) return '.';
+  return i === 0 ? '/' : s.slice(0, i);
+}
 globalThis.__dirnameOf = (p) => {
-  if (!__ttWin()) {
-    const raw = String(p);
-    const s = raw.replace(/\/+$/, '');
-    if (s === '') return raw.startsWith('/') ? '/' : '.';
-    const i = s.lastIndexOf('/');
-    if (i < 0) return '.';
-    return i === 0 ? '/' : s.slice(0, i);
-  }
+  if (!__ttWin()) return __posixDirname(p);
   // path.win32.dirname for drive paths: the root (`C:\`) is its own dirname
   const s = String(p);
   const rootLen = /^[a-zA-Z]:[\\/]/.test(s) ? 3 : /^[\\/]/.test(s) ? 1 : 0;
@@ -3959,27 +3964,40 @@ function __utilPromisify(original) {
 }
 /* __TT_NODE_PARSE_ARGS__ */
 /* __TT_NODE_STYLE_TEXT__ */
+function __envAssignment(text) {
+  let line = text.trim();
+  if (!line || line.startsWith('#')) return null;
+  if (line.startsWith('export ') || line.startsWith('export\t')) line = line.slice(6).trim();
+  const eq = line.indexOf('=');
+  if (eq <= 0) return null;
+  const key = line.slice(0, eq).trim();
+  if (!key) return null;
+  return [key, line.slice(eq + 1).trim()];
+}
+function __envQuote(c) {
+  return c === '"' || c === "'" || c === '`';
+}
+function __quotedEnvValue(val, lines, i) {
+  const q = val[0];
+  let end = val.indexOf(q, 1);
+  while (end < 0 && i + 1 < lines.length) {
+    val += '\n' + lines[++i];
+    end = val.indexOf(q, 1);
+  }
+  val = end >= 0 ? val.slice(1, end) : val.slice(1);
+  if (q === '"') val = val.replace(/\\n/g, '\n').replace(/\\r/g, '\r').replace(/\\t/g, '\t').replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+  return [val, i];
+}
 function __parseEnv(content) {
   const result = Object.create(null);
   const lines = String(content).replace(/\r\n?/g, '\n').split('\n');
   for (let i = 0; i < lines.length; i++) {
-    let line = lines[i].trim();
-    if (!line || line.startsWith('#')) continue;
-    if (line.startsWith('export ') || line.startsWith('export\t')) line = line.slice(6).trim();
-    const eq = line.indexOf('=');
-    if (eq <= 0) continue;
-    const key = line.slice(0, eq).trim();
-    if (!key) continue;
-    let val = line.slice(eq + 1).trim();
-    if (val.length >= 2 && (val[0] === '"' || val[0] === "'" || val[0] === '`')) {
-      const q = val[0];
-      let end = val.indexOf(q, 1);
-      while (end < 0 && i + 1 < lines.length) {
-        val += '\n' + lines[++i];
-        end = val.indexOf(q, 1);
-      }
-      val = end >= 0 ? val.slice(1, end) : val.slice(1);
-      if (q === '"') val = val.replace(/\\n/g, '\n').replace(/\\r/g, '\r').replace(/\\t/g, '\t').replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+    const pair = __envAssignment(lines[i]);
+    if (!pair) continue;
+    const key = pair[0];
+    let val = pair[1];
+    if (val.length >= 2 && __envQuote(val[0])) {
+      [val, i] = __quotedEnvValue(val, lines, i);
     } else {
       const hash = val.indexOf('#');
       if (hash >= 0) val = val.slice(0, hash).trim();
@@ -10270,24 +10288,31 @@ function __vTitleStringify(v, maxDepth, maxLength) {
   const out = __vTitlePF(v, maxDepth);
   return out.length >= maxLength && maxDepth > 1 ? __vTitleStringify(v, Math.floor(maxDepth / 2), maxLength) : out;
 }
+function __vTitleShortString(out, truncate) {
+  let end = truncate - 1;
+  if (end > 0 && out.charCodeAt(end - 1) >= 0xd800 && out.charCodeAt(end - 1) <= 0xdbff) end -= 1;
+  return `'${out.slice(1, end)}…'`;
+}
+function __vTitleShortCollection(v, truncate) {
+  let lo = 0, hi = truncate;
+  while (lo + 1 < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (__vTitlePF(v, 1, mid).length <= truncate) lo = mid;
+    else hi = mid;
+  }
+  return __vTitlePF(v, 1, lo);
+}
+function __vTitleIsCollection(type) {
+  return type === '[object Array]' || type === '[object Object]' || type === '[object Set]' || type === '[object Map]';
+}
 function __vTitleInspect(v, truncate) {
   const maxLen = truncate || 1e4;
   const out = __vTitleStringify(v, 10, maxLen);
   if (!truncate || out.length <= truncate) return out;
   const type = Object.prototype.toString.call(v);
-  if (typeof v === 'string') {
-    let end = truncate - 1;
-    if (end > 0 && out.charCodeAt(end - 1) >= 0xd800 && out.charCodeAt(end - 1) <= 0xdbff) end -= 1;
-    return `'${out.slice(1, end)}…'`;
-  }
-  if (type === '[object Array]' || type === '[object Object]' || type === '[object Set]' || type === '[object Map]') {
-    let lo = 0, hi = truncate;
-    while (lo + 1 < hi) {
-      const mid = Math.floor((lo + hi) / 2);
-      if (__vTitlePF(v, 1, mid).length <= truncate) lo = mid;
-      else hi = mid;
-    }
-    return __vTitlePF(v, 1, lo);
+  if (typeof v === 'string') return __vTitleShortString(out, truncate);
+  if (__vTitleIsCollection(type)) {
+    return __vTitleShortCollection(v, truncate);
   }
   return __vTitlePF(v, 0);
 }
@@ -11151,11 +11176,14 @@ function __notShown(v) {
   return { inspect: () => text };
 }
 // a copy of `v` that is `depth` deep; undefined when its text takes more than `room.left` characters
-function __cutBelow(v, depth, room, above = new Map()) {
+function __cutBelow(v, depth, room, above) {
   room.left -= typeof v === 'string' ? v.length + 2 : 8;
   if (v === null || typeof v !== 'object' || room.left < 0) return v;
   if (above.has(v)) return above.get(v);
   if (depth === 0) return __notShown(v);
+  return __cutProperties(v, depth, room, above);
+}
+function __cutProperties(v, depth, room, above) {
   const copy = Array.isArray(v) ? new Array(v.length) : {};
   above.set(v, copy);
   for (const key of Object.keys(v)) {
@@ -11170,7 +11198,7 @@ function __inspectBounded(props) {
   for (const depth of [Infinity, 10, 5, 2, 1]) {
     const room = { left: __INSPECT_ROOM };
     try {
-      const cut = __cutBelow(props, depth, room);
+      const cut = __cutBelow(props, depth, room, new Map());
       if (room.left >= 0) return __inspect(cut);
     } catch (error) {
       if (!(error instanceof RangeError)) throw error; // (deeper than the stack)
@@ -12309,6 +12337,10 @@ function __randomOrder(group, suite) {
 // what keeps __runSuiteBody's microtask ticks identical to vitest's: each `await run()` awaits the
 // direct promise of __runConcurrent/__vtChild without an extra async wrapper to resolve first.
 function* __suiteItems(tasks, st) {
+  if (st.hookFailed) {
+    __idleTasksUnderHook(st);
+    return;
+  }
   for (const group of __partition(tasks)) {
     if (group[0].concurrent === true) yield () => __runConcurrent(group, st);
     else for (const t of __randomOrder(group, st.suite)) yield () => __vtChild(t, () => __suiteChild(t, st));
@@ -12344,8 +12376,7 @@ async function __runSuiteBody(st) {
   } catch (e) {
     __baError(st, suite, summary, suiteErrors, e);
   }
-  if (st.hookFailed) __idleTasksUnderHook(st);
-  else for (const run of __suiteItems(suite.tasks, st)) {
+  for (const run of __suiteItems(suite.tasks, st)) {
     __mark(st, await run());
     // Vitest's worker reports each finished task over its RPC channel, so the event loop turns
     // (pending immediates run) before the next task starts. Resolved (Vitest-parity) runs do too.
@@ -12518,6 +12549,14 @@ function __ttApplyConfigBaseline() {
   __ttConfigSaved = b && b.saved ? __ttCloneConfig(b.saved) : null;
   __ttZeroDelay = b ? b.zero : true;
 }
+function __removeFileHooks() {
+  // the prior file's own root hooks (turbo-test#214); setup and node_modules hooks stay
+  for (const [kind, fn] of __ttFileRootHooks) {
+    const at = root.hooks[kind].lastIndexOf(fn);
+    if (at >= 0) root.hooks[kind].splice(at, 1);
+  }
+  __ttFileRootHooks = [];
+}
 // Per-file reset, modeled on vitest's isolate:false loop (vitest/dist .../base*.js): with
 // isolation OFF, vitest does NOT reset modules, the DOM, spies, timers or globals between files
 // — it only calls `vi.resetConfig()` + `vi.restoreAllMocks()`, and its runner scopes test
@@ -12537,12 +12576,7 @@ globalThis.__ttResetForNextFile = () => {
   // startTests([file])) — so we must drop the prior file's collected tests/suites. Setup files
   // run once per worker, so root.hooks only holds setup hooks; leave them in place.
   root.tasks = [];
-  // the prior file's own root hooks (turbo-test#214); setup and node_modules hooks stay
-  for (const [kind, fn] of __ttFileRootHooks) {
-    const at = root.hooks[kind].lastIndexOf(fn);
-    if (at >= 0) root.hooks[kind].splice(at, 1);
-  }
-  __ttFileRootHooks = [];
+  __removeFileHooks();
   __v5ResetBaseFixtures();
   // Reset snapshot counters between files (keyed by test name; cleared to avoid cross-file drift).
   __snap.counters = Object.create(null);
