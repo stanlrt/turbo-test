@@ -19,7 +19,10 @@ pub(super) struct Edit {
 }
 
 pub(super) struct Probes {
-    pub name: String,
+    name: String,
+    chain_end: u32,
+    guard: bool,
+    empty_arguments: bool,
     pub slots: Vec<Probe>,
     pub edits: Vec<Edit>,
     pub decisions: Vec<Decision>,
@@ -44,6 +47,9 @@ pub(super) fn collect(code: &str) -> Option<Probes> {
     }
     let mut probes = Probes {
         name: binding_name(code, &parsed.program),
+        chain_end: 0,
+        guard: false,
+        empty_arguments: false,
         slots: Vec::new(),
         edits: Vec::new(),
         decisions: Vec::new(),
@@ -90,6 +96,24 @@ impl<'a> Visit<'a> for EscapedNames {
 }
 
 impl Probes {
+    pub fn factory(&self) -> String {
+        let name = &self.name;
+        if !self.guard && !self.empty_arguments {
+            return format!("{name}=>async ");
+        }
+        // Helpers live outside the user's bindings. A private empty iterator
+        // avoids passing an extra argument or consulting Array.prototype.
+        let mut params = name.clone();
+        if self.guard {
+            params.push_str(&format!(",{name}g=(i,x)=>(x===null||x===void 0||{name}[i]++,x)"));
+        }
+        if self.empty_arguments {
+            params.push_str(&format!(",{name}e="));
+            params.push_str("{done:true,[Symbol.iterator](){return this},next(){return this}}");
+        }
+        format!("({params})=>async ")
+    }
+
     fn probe(&mut self, span: Span) -> usize {
         let index = self.slots.len();
         self.slots.push(Probe {
@@ -126,6 +150,38 @@ impl Probes {
         let id = self.probe(span);
         self.wrap(at, format!("({}[{id}]++,", self.name), ")");
         id
+    }
+
+    /// A nullish base skips everything through the end of this chain,
+    /// including any following non-optional calls, keys and arguments.
+    /// Count the base once and return it unchanged, leaving the reference
+    /// (including a private member or a delete target) to the engine.
+    fn optional_member(&mut self, base: &Expression<'_>, optional: bool) {
+        if optional {
+            let id = self.probe(Span::new(base.span().end, self.chain_end));
+            self.guard = true;
+            self.wrap(base.span(), format!("({}g({id},", self.name), "))");
+        }
+    }
+
+    fn optional_call(&mut self, call: &CallExpression<'_>) {
+        // Wrapping the callee would lose the receiver of obj.method?.().
+        // Argument evaluation happens only after the nullish check.
+        let tail = Span::new(call.callee.span().end, self.chain_end);
+        match call.arguments.first() {
+            Some(Argument::SpreadElement(spread)) => {
+                self.expression(tail, spread.argument.span());
+            }
+            Some(first) => {
+                self.expression(tail, first.span());
+            }
+            None => {
+                let id = self.probe(tail);
+                self.empty_arguments = true;
+                let args = format!("...({0}[{id}]++,{0}e)", self.name);
+                self.insert(call.span.end - 1, args);
+            }
+        }
     }
 
     fn operand(&mut self, expr: &Expression<'_>) {
@@ -216,6 +272,34 @@ impl Probes {
 }
 
 impl<'a> Visit<'a> for Probes {
+    fn visit_chain_expression(&mut self, node: &ChainExpression<'a>) {
+        let outer = std::mem::replace(&mut self.chain_end, node.span.end);
+        walk::walk_chain_expression(self, node);
+        self.chain_end = outer;
+    }
+
+    fn visit_static_member_expression(&mut self, node: &StaticMemberExpression<'a>) {
+        self.optional_member(&node.object, node.optional);
+        walk::walk_static_member_expression(self, node);
+    }
+
+    fn visit_computed_member_expression(&mut self, node: &ComputedMemberExpression<'a>) {
+        self.optional_member(&node.object, node.optional);
+        walk::walk_computed_member_expression(self, node);
+    }
+
+    fn visit_private_field_expression(&mut self, node: &PrivateFieldExpression<'a>) {
+        self.optional_member(&node.object, node.optional);
+        walk::walk_private_field_expression(self, node);
+    }
+
+    fn visit_call_expression(&mut self, node: &CallExpression<'a>) {
+        if node.optional {
+            self.optional_call(node);
+        }
+        walk::walk_call_expression(self, node);
+    }
+
     fn visit_statements(&mut self, list: &oxc_allocator::Vec<'a, Statement<'a>>) {
         // Only splice statements into lists. Inserting one between a label and its
         // loop or between an if and its body would change control flow.

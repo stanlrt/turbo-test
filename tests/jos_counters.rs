@@ -337,6 +337,76 @@ it('visits cases in order', () => {
 }
 
 #[test]
+fn optional_chains_preserve_receivers_and_only_credit_evaluated_suffixes() {
+    let p = project("jos-optional");
+    p.file(
+        "app.ts",
+        r#"export function invoke(get, key, args) {
+  const item = get();
+  const Symbol = null;
+  return [
+    item?.take("member call").value,
+    item?.[key()]?.("computed call").value,
+    item?.take?.(...args).value,
+    item?.take?.().value,
+    item?.missing?.("never evaluated").value,
+    item?.missing?.({ skippedProperty: () => 2 }),
+    item?.missing?.([].map(() => 3)),
+    item?.missing?.()?.unread,
+    delete item?.discard,
+    Symbol
+  ];
+}
+export class Box {
+  #value = 42;
+  read(obj) { return obj?.#value; }
+}"#,
+    );
+    p.file(
+        "t.test.ts",
+        r#"import { it, expect } from 'vitest';
+import { invoke, Box } from './app';
+it('respects every guard and argument list', () => {
+  const calls = [];
+  const receiver = {
+    discard: 1,
+    take(...args) { expect(this).toBe(receiver); calls.push(args); return { value: args.length }; }
+  };
+  let keys = 0, reads = 0;
+  const key = () => { keys++; return 'take'; };
+  const absent = invoke(() => { reads++; return null; }, key, [1, 2]);
+  expect(absent.slice(0, 8)).toEqual(Array(8).fill(undefined));
+  expect(absent[8]).toBe(true);
+  const found = invoke(() => { reads++; return receiver; }, key, [1, 2]);
+  expect(found.slice(0, 4)).toEqual([1, 1, 2, 0]);
+  expect(calls).toEqual([['member call'], ['computed call'], [1, 2], []]);
+  expect(receiver).not.toHaveProperty('discard');
+  expect([keys, reads]).toEqual([1, 2]);
+  const box = new Box();
+  expect(box.read(null)).toBeUndefined();
+  expect(box.read(box)).toBe(42);
+});"#,
+    );
+    run(&p, true, &["--reporter", "json"]);
+    check_counts(
+        &p,
+        "t.test.ts",
+        &[
+            ("take(", 1),
+            ("member call", 1),
+            ("key()", 1),
+            ("computed call", 1),
+            ("...args", 1),
+            ("never evaluated", 0),
+            ("skippedProperty", 0),
+            ("map(", 0),
+            ("unread", 0),
+            ("discard", 1),
+        ],
+    );
+}
+
+#[test]
 fn coverage_keeps_stack_strings_structured_sites_task_locations_and_inline_updates() {
     let p = project("jos-positions");
     p.file(

@@ -151,8 +151,7 @@ impl Plan {
     pub fn build(code: &str) -> Option<(String, Self)> {
         let mut probes = probes::collect(code)?;
         let coords = Coordinates::new(code);
-        let mut wrapped =
-            CODE_DEFINITION.replacen("async ", &format!("{}=>async ", probes.name), 1);
+        let mut wrapped = CODE_DEFINITION.replacen("async ", &probes.factory(), 1);
         let prefix = wrapped.len();
         let shifts = apply(&mut wrapped, code, &coords, &probes);
         let plan = Self {
