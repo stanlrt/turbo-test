@@ -229,8 +229,12 @@ them at its end; `vitest run --typecheck.only` checks them.
 config that does not, with the thresholds, `include` and `exclude` of the config. With `include`, files that no test
 loads count too, as in Vitest. A threshold that the runner cannot check (for a file pattern, a negative number, or
 an object as `perFile`) stops the run, and so does `provider: 'custom'`. The run says at its end which reporters it
-does not write. With `TURBO_VITE_MODULES=1` nothing measures coverage: thresholds stop the run, also with `--coverage`, and
-without them the run says so at its end. A `coverage` block without `enabled: true` turns nothing on.
+does not write. With `TURBO_VITE_MODULES=1` the built-in coverage reporter is unavailable. Thresholds stop the run,
+also with `--coverage`, and without them the run says so at its end. A `coverage` block without `enabled: true`
+turns nothing on.
+
+Independently, `TURBO_JOS_RUN=<directory>` writes [per-file coverage for J-OS](JOS-COVERAGE.md).
+The consumer checks the run unit and generates its own reports.
 
 This runner has no `delay` and no `condition` of a `retry`, so they stop the run. Only a `delay` that Vitest was asked for is
 left out, and the run says so at its end.

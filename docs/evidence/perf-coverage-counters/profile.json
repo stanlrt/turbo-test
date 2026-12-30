@@ -1,0 +1,584 @@
+{
+  "head": "98a846e7b98bf1e25bd429bec8f38bc324ec0ff2",
+  "build_id": "3644df30d92dda49",
+  "patched_lock_sha256": "623887b83df02272ecef11360e414bf84feb94aa98436f0551bd59f48b848af5",
+  "runs": {
+    "release": 52842881815,
+    "lint": 52842887447,
+    "probe": 52845069288,
+    "measure": 52845075303,
+    "compare": 52845063345,
+    "trace": 52846559200
+  },
+  "control": "fork-v0.8.11-14",
+  "target": "x86_64-unknown-linux-gnu",
+  "dom": "e19212b38d581744b1e2a7038494bcf3a8544b12",
+  "sdk": "turbo-dom-v8 158.0.0",
+  "sdk_source_sha256": "173b232ffb56fd523a9323be931f3ba32d3668666389f64ba0f139a507362c03",
+  "release_toolchain": "1.100.1",
+  "jobs": {
+    "probe": 2,
+    "measure": 2,
+    "compare": 1
+  },
+  "workload_revision": "a35b5c0096a3c41d8c0b9d0997a8b705b69cc0df",
+  "workflow_revision": "915b7dfdcffd82e0ccd5260907ad89d2c11f1cfa",
+  "units": {
+    "wall": "s",
+    "user": "s",
+    "sys": "s",
+    "rss": "KiB",
+    "load": "/proc/loadavg before invocation"
+  },
+  "workloads": {
+    "web shard 1/3": {
+      "identity": {
+        "inventory": "1dea8e4d7ebb1cf38971e19e9c99465e42eaaa4539d17a6f0995d5ad034ecd95",
+        "file_digest": "b30a63bd46ae089e85f2d37451101f12dd90a90c716a1753875e56f492d38665",
+        "files": 205,
+        "passed": 2675,
+        "task_locations": 2675,
+        "task_location_digest": "c8d50813afb4cbf7a466ff924abc549d5e190fd39544f159acd22cc27915597a",
+        "vite_manifest_sha256": "724419065631e328e3f4bc38b4429140ec9eef80aac53d567664efa5d5805a28"
+      },
+      "machines": {
+        "probe": {
+          "id": 163588162296,
+          "image": "ubuntu-latest",
+          "conclusion": "success",
+          "cpus": 2,
+          "model": "AMD EPYC 9V74 80-Core Processor",
+          "memory_mib": 7931,
+          "node": "v24.24.0",
+          "bun": "1.4.2",
+          "release_head": "98a846e7b98bf1e25bd429bec8f38bc324ec0ff2"
+        },
+        "measure": {
+          "id": 163588183016,
+          "image": "ubuntu-latest",
+          "conclusion": "success",
+          "cpus": 2,
+          "model": "AMD EPYC 9V45 96-Core Processor",
+          "memory_mib": 7931,
+          "node": "v24.24.0",
+          "bun": "1.4.2",
+          "release_head": "98a846e7b98bf1e25bd429bec8f38bc324ec0ff2"
+        },
+        "compare": {
+          "id": 163588150792,
+          "image": "ubuntu-latest",
+          "conclusion": "success",
+          "cpus": 2,
+          "model": "AMD EPYC 7763 64-Core Processor",
+          "memory_mib": 7931,
+          "node": "v24.24.0",
+          "bun": "1.4.2",
+          "release_head": "98a846e7b98bf1e25bd429bec8f38bc324ec0ff2"
+        }
+      },
+      "timing": {
+        "all_invocations": [
+          {
+            "label": "warm-none",
+            "wall": 53.6,
+            "user": 87.82,
+            "sys": 7.18,
+            "rss": 1295560,
+            "load": "0.83 0.25 0.09 1/230 2279",
+            "exit": 0,
+            "passed": 2675,
+            "failed": 0
+          },
+          {
+            "label": "warm-new",
+            "wall": 54.11,
+            "user": 91.95,
+            "sys": 7.74,
+            "rss": 1305428,
+            "load": "2.68 0.84 0.30 3/230 2517",
+            "exit": 0,
+            "passed": 2675,
+            "failed": 0
+          },
+          {
+            "label": "none1",
+            "wall": 42.15,
+            "user": 77.77,
+            "sys": 3.27,
+            "rss": 1316688,
+            "load": "3.18 1.30 0.49 3/229 2824",
+            "exit": 0,
+            "passed": 2675,
+            "failed": 0
+          },
+          {
+            "label": "new1",
+            "wall": 44.96,
+            "user": 81.88,
+            "sys": 4.17,
+            "rss": 1344876,
+            "load": "3.17 1.54 0.61 4/231 2904",
+            "exit": 0,
+            "passed": 2675,
+            "failed": 0
+          },
+          {
+            "label": "new2",
+            "wall": 45.3,
+            "user": 82.81,
+            "sys": 3.98,
+            "rss": 1348772,
+            "load": "2.88 1.69 0.70 3/223 2962",
+            "exit": 0,
+            "passed": 2675,
+            "failed": 0
+          },
+          {
+            "label": "none2",
+            "wall": 41.58,
+            "user": 77.28,
+            "sys": 3.1,
+            "rss": 1304416,
+            "load": "2.92 1.87 0.81 2/224 3011",
+            "exit": 0,
+            "passed": 2675,
+            "failed": 0
+          },
+          {
+            "label": "new3",
+            "wall": 46.67,
+            "user": 82.04,
+            "sys": 3.99,
+            "rss": 1268392,
+            "load": "3.90 2.28 1.00 5/225 3062",
+            "exit": 0,
+            "passed": 2675,
+            "failed": 0
+          },
+          {
+            "label": "none3",
+            "wall": 42.6,
+            "user": 79.07,
+            "sys": 3.2,
+            "rss": 1283084,
+            "load": "3.79 2.48 1.13 1/224 3112",
+            "exit": 0,
+            "passed": 2675,
+            "failed": 0
+          },
+          {
+            "label": "none4",
+            "wall": 41.84,
+            "user": 77.6,
+            "sys": 3.31,
+            "rss": 1309236,
+            "load": "3.41 2.55 1.22 1/227 3163",
+            "exit": 0,
+            "passed": 2675,
+            "failed": 0
+          },
+          {
+            "label": "new4",
+            "wall": 45.03,
+            "user": 82.16,
+            "sys": 4.05,
+            "rss": 1288224,
+            "load": "3.11 2.59 1.29 2/223 3211",
+            "exit": 0,
+            "passed": 2675,
+            "failed": 0
+          }
+        ],
+        "pair_overhead_pct": [
+          6.6667,
+          8.9466,
+          9.554,
+          7.6243
+        ],
+        "mean_overhead_pct": 8.1979,
+        "sum_overhead_pct": 8.2,
+        "mean_off_seconds": 42.0425,
+        "mean_on_seconds": 45.49
+      },
+      "diagnostic": {
+        "old": {
+          "vite.compile": {
+            "calls": 59089,
+            "milliseconds": 3012.2,
+            "reported_MB": 326.76
+          },
+          "vite.code_cache_hit": {
+            "calls": 23979,
+            "milliseconds": 0.0
+          },
+          "vite.code_cache_miss": {
+            "calls": 637,
+            "milliseconds": 0.0
+          },
+          "runner.isolate_new": {
+            "calls": 79,
+            "milliseconds": 1141.8
+          },
+          "runner.reuse_teardown": {
+            "calls": 11,
+            "milliseconds": 0.0
+          },
+          "runner.collector_take": {
+            "calls": 208,
+            "milliseconds": 5275.2,
+            "reported_MB": 166.6
+          },
+          "jos.record_coverage": {
+            "calls": 208,
+            "milliseconds": 466.0,
+            "reported_MB": 199.52
+          },
+          "jos.finish": {
+            "calls": 1,
+            "milliseconds": 1075.8,
+            "reported_MB": 1.57
+          }
+        },
+        "new": {
+          "vite.compile": {
+            "calls": 58630,
+            "milliseconds": 2471.4,
+            "reported_MB": 354.3
+          },
+          "vite.code_cache_hit": {
+            "calls": 55717,
+            "milliseconds": 0.0
+          },
+          "vite.code_cache_miss": {
+            "calls": 2913,
+            "milliseconds": 0.0
+          },
+          "runner.isolate_new": {
+            "calls": 78,
+            "milliseconds": 1081.5
+          },
+          "runner.reuse_teardown": {
+            "calls": 10,
+            "milliseconds": 0.0
+          },
+          "jos.record_coverage": {
+            "calls": 208,
+            "milliseconds": 249.1,
+            "reported_MB": 30.84
+          },
+          "jos.finish": {
+            "calls": 1,
+            "milliseconds": 933.9,
+            "reported_MB": 1.57
+          },
+          "runner.collector_take": {
+            "calls": 0
+          }
+        }
+      },
+      "reports": {
+        "files": 962,
+        "statements": 31393,
+        "functions": 13792,
+        "arms": 13723,
+        "first": {
+          "changed": 620,
+          "lost": 23,
+          "gained": 38
+        },
+        "repeat": {
+          "changed": 603,
+          "lost": 23,
+          "gained": 8
+        },
+        "old_vs_old": {
+          "changed": 215,
+          "lost": 5,
+          "gained": 0
+        },
+        "new_vs_new": {
+          "changed": 120,
+          "lost": 35,
+          "gained": 0
+        }
+      }
+    },
+    "design system": {
+      "identity": {
+        "inventory": "b622744d678d2461acecf2f9a858022de060cfd4a47a5c2bb5019225b41fae12",
+        "file_digest": "0dedf5af4b7b26d87c7b5e0e71910aa110a9a85eb40a36055870e770cfbbdfe5",
+        "files": 134,
+        "passed": 1790,
+        "task_locations": 1790,
+        "task_location_digest": "8a042a2a453404551682b2e12dc1ee2d5dfe9fe374926a3b6323411066c8e7fe",
+        "vite_manifest_sha256": "fba4285cc0e4ee1c6e5d8842604859c53c87e0af13a72322f1548bcdf6887d2c"
+      },
+      "machines": {
+        "probe": {
+          "id": 163588161759,
+          "image": "ubuntu-latest",
+          "conclusion": "success",
+          "cpus": 2,
+          "model": "AMD EPYC 7763 64-Core Processor",
+          "memory_mib": 7931,
+          "node": "v24.24.0",
+          "bun": "1.4.2",
+          "release_head": "98a846e7b98bf1e25bd429bec8f38bc324ec0ff2"
+        },
+        "measure": {
+          "id": 163588182416,
+          "image": "ubuntu-latest",
+          "conclusion": "success",
+          "cpus": 2,
+          "model": "AMD EPYC 7763 64-Core Processor",
+          "memory_mib": 7931,
+          "node": "v24.24.0",
+          "bun": "1.4.2",
+          "release_head": "98a846e7b98bf1e25bd429bec8f38bc324ec0ff2"
+        },
+        "compare": {
+          "id": 163588150372,
+          "image": "ubuntu-latest",
+          "conclusion": "success",
+          "cpus": 2,
+          "model": "INTEL(R) XEON(R) PLATINUM 8573C",
+          "memory_mib": 7930,
+          "node": "v24.24.0",
+          "bun": "1.4.2",
+          "release_head": "98a846e7b98bf1e25bd429bec8f38bc324ec0ff2"
+        }
+      },
+      "timing": {
+        "all_invocations": [
+          {
+            "label": "warm-none",
+            "wall": 40.57,
+            "user": 68.04,
+            "sys": 3.28,
+            "rss": 1555888,
+            "load": "1.58 0.51 0.18 3/240 2372",
+            "exit": 0,
+            "passed": 1790,
+            "failed": 0
+          },
+          {
+            "label": "warm-new",
+            "wall": 39.84,
+            "user": 70.42,
+            "sys": 3.39,
+            "rss": 1452492,
+            "load": "2.43 0.89 0.32 3/238 2470",
+            "exit": 0,
+            "passed": 1790,
+            "failed": 0
+          },
+          {
+            "label": "none1",
+            "wall": 35.02,
+            "user": 64.18,
+            "sys": 1.97,
+            "rss": 1373240,
+            "load": "2.47 1.09 0.42 4/238 2640",
+            "exit": 0,
+            "passed": 1790,
+            "failed": 0
+          },
+          {
+            "label": "new1",
+            "wall": 36.02,
+            "user": 66.5,
+            "sys": 2.44,
+            "rss": 1475224,
+            "load": "2.64 1.27 0.50 1/237 2672",
+            "exit": 0,
+            "passed": 1790,
+            "failed": 0
+          },
+          {
+            "label": "new2",
+            "wall": 36.63,
+            "user": 66.33,
+            "sys": 2.41,
+            "rss": 1437948,
+            "load": "2.86 1.48 0.60 6/238 2710",
+            "exit": 0,
+            "passed": 1790,
+            "failed": 0
+          },
+          {
+            "label": "none2",
+            "wall": 34.37,
+            "user": 64.01,
+            "sys": 1.98,
+            "rss": 1389164,
+            "load": "2.93 1.69 0.71 4/238 2744",
+            "exit": 0,
+            "passed": 1790,
+            "failed": 0
+          },
+          {
+            "label": "new3",
+            "wall": 37.64,
+            "user": 67.67,
+            "sys": 2.34,
+            "rss": 1477120,
+            "load": "3.07 1.84 0.80 1/237 2778",
+            "exit": 0,
+            "passed": 1790,
+            "failed": 0
+          },
+          {
+            "label": "none3",
+            "wall": 34.95,
+            "user": 63.56,
+            "sys": 2.1,
+            "rss": 1415344,
+            "load": "3.88 2.22 0.97 5/240 2840",
+            "exit": 0,
+            "passed": 1790,
+            "failed": 0
+          },
+          {
+            "label": "none4",
+            "wall": 33.97,
+            "user": 63.38,
+            "sys": 2.04,
+            "rss": 1444104,
+            "load": "3.28 2.26 1.03 1/233 2882",
+            "exit": 0,
+            "passed": 1790,
+            "failed": 0
+          },
+          {
+            "label": "new4",
+            "wall": 36.75,
+            "user": 66.62,
+            "sys": 2.38,
+            "rss": 1440280,
+            "load": "3.41 2.42 1.13 1/230 2914",
+            "exit": 0,
+            "passed": 1790,
+            "failed": 0
+          }
+        ],
+        "pair_overhead_pct": [
+          2.8555,
+          6.5755,
+          7.6967,
+          8.1837
+        ],
+        "mean_overhead_pct": 6.3279,
+        "sum_overhead_pct": 6.3119,
+        "mean_off_seconds": 34.5775,
+        "mean_on_seconds": 36.76
+      },
+      "diagnostic": {
+        "old": {
+          "vite.compile": {
+            "calls": 2001,
+            "milliseconds": 270.6,
+            "reported_MB": 11.54
+          },
+          "vite.code_cache_hit": {
+            "calls": 690,
+            "milliseconds": 0.0
+          },
+          "vite.code_cache_miss": {
+            "calls": 261,
+            "milliseconds": 0.0
+          },
+          "runner.isolate_new": {
+            "calls": 10,
+            "milliseconds": 172.6
+          },
+          "runner.reuse_teardown": {
+            "calls": 7,
+            "milliseconds": 0.0
+          },
+          "runner.collector_take": {
+            "calls": 134,
+            "milliseconds": 3217.2,
+            "reported_MB": 41.73
+          },
+          "jos.record_coverage": {
+            "calls": 134,
+            "milliseconds": 153.3,
+            "reported_MB": 46.59
+          },
+          "jos.finish": {
+            "calls": 1,
+            "milliseconds": 354.8,
+            "reported_MB": 0.86
+          }
+        },
+        "new": {
+          "vite.compile": {
+            "calls": 1932,
+            "milliseconds": 292.3,
+            "reported_MB": 12.1
+          },
+          "vite.code_cache_hit": {
+            "calls": 1148,
+            "milliseconds": 0.0
+          },
+          "vite.code_cache_miss": {
+            "calls": 777,
+            "milliseconds": 0.0
+          },
+          "runner.isolate_new": {
+            "calls": 10,
+            "milliseconds": 175.8
+          },
+          "runner.reuse_teardown": {
+            "calls": 7,
+            "milliseconds": 0.0
+          },
+          "runner.collector_take": {
+            "calls": 2,
+            "milliseconds": 27.5,
+            "reported_MB": 0.56
+          },
+          "jos.record_coverage": {
+            "calls": 134,
+            "milliseconds": 74.3,
+            "reported_MB": 5.52
+          },
+          "jos.finish": {
+            "calls": 1,
+            "milliseconds": 311.7,
+            "reported_MB": 0.86
+          }
+        }
+      },
+      "reports": {
+        "files": 241,
+        "statements": 8833,
+        "functions": 4607,
+        "arms": 3596,
+        "first": {
+          "changed": 475,
+          "lost": 13,
+          "gained": 0
+        },
+        "repeat": {
+          "changed": 579,
+          "lost": 13,
+          "gained": 0
+        },
+        "old_vs_old": {
+          "changed": 113,
+          "lost": 0,
+          "gained": 0
+        },
+        "new_vs_new": {
+          "changed": 128,
+          "lost": 0,
+          "gained": 0
+        }
+      }
+    }
+  },
+  "candidate_sha256": "51f24ae470324994001e0f1c15bb221add8db5b8bf071d9197fdbb5986d76032",
+  "control_sha256": "f9e992fc8421d2487176dddb9e9c7e9a02ac1dd4be911e5ecdf88ec89f9194c9",
+  "control_build_id": "3c765ff6a09725cc"
+}
