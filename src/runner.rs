@@ -16830,6 +16830,9 @@ fn take_coverage(
         return crate::jos_run::counters::flush(scope, file);
     };
     let Some(json) = c.take() else {
+        if crate::jos_run::enabled() {
+            crate::jos_run::incomplete(file, "missing V8 coverage response");
+        }
         return;
     };
     if crate::jos_run::enabled() {

@@ -2586,10 +2586,12 @@ fn run_prepared(opts: Options, list: Option<&mut crate::deps_json::Report>) -> i
     let code = code
         .max(i32::from(teardown_failed))
         .max(unhandled_exit_code(&opts, &files, !unhandled.is_empty()));
-    if crate::jos_run::enabled() {
+    let code = if crate::jos_run::enabled() {
         let report = render_json_state(&files, &res, start_ms, false, true);
-        crate::jos_run::finish(&report, code, wall.elapsed().as_nanos());
-    }
+        crate::jos_run::finish(&report, code, wall.elapsed().as_nanos())
+    } else {
+        code
+    };
     let node_profile = crate::vite_host::profile_summary();
     crate::perf_profile::report(node_profile.as_deref());
     crate::vite_host::shutdown();

@@ -15,7 +15,7 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 pub const SCHEMA: &str = "jos-test-run/2";
@@ -81,6 +81,7 @@ static EMPTY_SHAS: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
 static ARTEFACT_SHAS: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
 static VITE_SOURCES: OnceLock<RwLock<HashMap<usize, Arc<Source>>>> = OnceLock::new();
 static EVENTS: OnceLock<Mutex<Vec<Value>>> = OnceLock::new();
+static INCOMPLETE: AtomicBool = AtomicBool::new(false);
 thread_local! {
     /// script id → source, for this worker's current isolate.
     static SCRIPTS: std::cell::RefCell<HashMap<i32, Arc<Source>>> = std::cell::RefCell::new(HashMap::new());
@@ -409,6 +410,16 @@ pub fn record_coverage(file: &Path, json_text: &str) {
     write_coverage(file, Some(json_text), |_| {});
 }
 
+/// Preserve the test result and let the worker disconnect its inspector. Never
+/// publish DONE when a response was missing or could not be decoded.
+pub(crate) fn incomplete(file: &Path, reason: &str) {
+    INCOMPLETE.store(true, Ordering::Release);
+    eprintln!(
+        "turbo-test: incomplete coverage for {}: {reason}",
+        file.display()
+    );
+}
+
 fn write_coverage(file: &Path, raw: Option<&str>, append: impl FnOnce(&mut Vec<u8>)) {
     let Some(dir) = dir() else { return };
     let t_cov = crate::perf_profile::start();
@@ -417,9 +428,10 @@ fn write_coverage(file: &Path, raw: Option<&str>, append: impl FnOnce(&mut Vec<u
     let (project, environment) = file_identity(file);
     let mut bytes = coverage_start(seq, &file_rel, &project, &environment);
     if let Some(raw) = raw {
-        SCRIPTS
-            .with(|s| append_inspector(&mut bytes, raw, &s.borrow()))
-            .expect("invalid Profiler.takePreciseCoverage response");
+        let result = SCRIPTS.with(|s| append_inspector(&mut bytes, raw, &s.borrow()));
+        if let Err(err) = result {
+            return incomplete(file, &format!("invalid V8 coverage response: {err}"));
+        }
     }
     append(&mut bytes);
     bytes.extend_from_slice(b"]}");
@@ -461,6 +473,7 @@ fn file_identity(file: &Path) -> (String, String) {
 /// Create the unit and write `run.json`. Called once, before any file runs.
 pub fn begin(files: &[PathBuf], shard: Option<(usize, usize)>) {
     let Some(dir) = dir() else { return };
+    INCOMPLETE.store(false, Ordering::Release);
     for stale in [
         "DONE",
         "DONE.tmp",
@@ -600,9 +613,18 @@ fn outcome(status: &str, fails: bool) -> &'static str {
     }
 }
 
+pub fn finish(json_report: &str, exit_code: i32, wall_ns: u128) -> i32 {
+    if INCOMPLETE.load(Ordering::Acquire) {
+        return exit_code.max(1);
+    }
+    if let Some(dir) = dir() {
+        publish(dir, json_report, exit_code, wall_ns);
+    }
+    exit_code
+}
+
 /// Write `events.jsonl` from the run's JSON report and the recorded sources/coverage, then `DONE`.
-pub fn finish(json_report: &str, exit_code: i32, wall_ns: u128) {
-    let Some(dir) = dir() else { return };
+fn publish(dir: &Path, json_report: &str, exit_code: i32, wall_ns: u128) {
     let t_fin = crate::perf_profile::start();
     let report: Value = serde_json::from_str(json_report).unwrap_or(Value::Null);
     let package = package_name();

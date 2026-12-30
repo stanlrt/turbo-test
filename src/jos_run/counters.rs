@@ -208,13 +208,14 @@ pub(crate) fn flush(scope: &mut v8::PinScope, file: &Path) {
     if !enabled() {
         return;
     }
-    let mut collector = scope.remove_slot::<Collector>();
-    let raw = collector
-        .as_mut()
-        .map(|c| c.take().expect("missing V8 coverage response"));
-    if let Some(collector) = collector {
+    let raw = scope.remove_slot::<Collector>().and_then(|mut collector| {
+        let response = collector.take();
         scope.set_slot(collector);
-    }
+        if response.is_none() {
+            super::incomplete(file, "missing V8 coverage response");
+        }
+        response
+    });
     let scripts = scope.get_slot::<Scripts>();
     super::write_coverage(file, raw.as_deref(), |out| {
         if let Some(scripts) = scripts {
