@@ -808,6 +808,7 @@ pub struct InlinedModule {
     pub map_bytes: Option<Vec<u8>>,
     pub code_cache: RwLock<Option<Arc<[u8]>>>,
     pub jos_recorded: AtomicBool,
+    pub(crate) counters: Option<Arc<crate::jos_run::counters::Plan>>,
 }
 
 impl InlinedModule {
@@ -1013,7 +1014,10 @@ fn build_inlined_module(
 ) -> Arc<InlinedModule> {
     let filename = id.strip_prefix("mock:").unwrap_or(&id).to_string();
     let is_empty_code = code.trim().is_empty();
-    let wrapped_string = format!("{CODE_DEFINITION}{code}{CODE_SUFFIX}");
+    let (wrapped_string, counters) = match crate::jos_run::counters::prepare(&file, &filename, code) {
+        Some((wrapped, plan)) => (wrapped, Some(plan)),
+        None => (format!("{CODE_DEFINITION}{code}{CODE_SUFFIX}"), None),
+    };
     let (wrapped, one_byte): (Cow<'static, str>, Option<&'static [u8]>) =
         if wrapped_string.is_ascii() {
             let leaked: &'static str = Box::leak(wrapped_string.into_boxed_str());
@@ -1043,7 +1047,8 @@ fn build_inlined_module(
         filename,
         wrapped,
         one_byte,
-        prefix_len: CODE_DEFINITION.len(),
+        prefix_len: counters.as_ref().map_or(CODE_DEFINITION.len(), |p| p.prefix),
+        counters,
         is_empty_code,
         transformed_sha256,
         map_bytes,

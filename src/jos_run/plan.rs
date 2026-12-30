@@ -1,0 +1,210 @@
+//! A Vite transform is shared across workers. Its counter layout and inverse column map
+//! are immutable too. Only the backing store holding the counts belongs to an isolate.
+use super::probes::{self, Probe, Probes};
+use crate::vite_host::{CODE_DEFINITION, CODE_SUFFIX};
+use std::cmp::Reverse;
+use std::io::Write;
+
+pub(crate) struct Plan {
+    pub source: String,
+    pub prefix: usize,
+    pub slots: usize,
+    shifts: Vec<Shift>,
+    functions: Vec<Function>,
+}
+
+struct Shift {
+    line: u32,
+    column: u32,
+    added_on_line: u32,
+    added: u32,
+}
+
+struct Function {
+    name: String,
+    ranges: Vec<Range>,
+}
+
+#[derive(Clone, Copy)]
+struct Range {
+    start: u32,
+    end: u32,
+    slot: usize,
+    parent: usize,
+}
+
+/// Both readers use the smallest containing UTF-16 range. Translate every boundary
+/// once, before the module goes into the shared cache.
+struct Coordinates {
+    extra: Vec<(u32, u32)>,
+    lines: Vec<u32>,
+}
+
+impl Coordinates {
+    fn new(code: &str) -> Self {
+        let mut extra = vec![(0, 0)];
+        let mut lines = vec![0];
+        let mut offset = 0;
+        let mut cr = false;
+        for (at, ch) in code.char_indices() {
+            offset += ch.len_utf16() as u32;
+            if !ch.is_ascii() {
+                let end = (at + ch.len_utf8()) as u32;
+                extra.push((end, end - offset));
+            }
+            if ch == '\n' && cr {
+                *lines.last_mut().unwrap() = offset;
+            } else if matches!(ch, '\r' | '\n' | '\u{2028}' | '\u{2029}') {
+                lines.push(offset);
+            }
+            cr = ch == '\r';
+        }
+        Self { extra, lines }
+    }
+
+    fn utf16(&self, byte: u32) -> u32 {
+        let i = self.extra.partition_point(|&(end, _)| end <= byte);
+        byte - self.extra[i - 1].1
+    }
+
+    fn line_column(&self, byte: u32) -> (u32, u32) {
+        let offset = self.utf16(byte);
+        let line = self.lines.partition_point(|&start| start <= offset);
+        (line as u32, offset - self.lines[line - 1] + 1)
+    }
+
+    fn ranges(&self, probes: Vec<Probe>) -> Vec<Function> {
+        let mut ordered: Vec<_> = probes.into_iter().enumerate().collect();
+        ordered.sort_unstable_by_key(|(id, p)| (p.span.start, Reverse(p.span.end), *id));
+        let mut functions: Vec<Function> = Vec::new();
+        let mut stack: Vec<(Range, usize)> = Vec::new();
+        for (slot, probe) in ordered {
+            let mut range = self.range(slot, &probe);
+            while stack.last().is_some_and(|(parent, _)| parent.end <= range.start) {
+                stack.pop();
+            }
+            let (parent, outer) = stack.last().copied().unwrap_or((range, 0));
+            range.parent = parent.slot;
+            let index = match probe.function {
+                Some(name) => {
+                    functions.push(Function { name, ranges: Vec::new() });
+                    functions.len() - 1
+                }
+                None => outer,
+            };
+            functions[index].ranges.push(range);
+            stack.push((range, index));
+        }
+        functions
+    }
+
+    fn range(&self, slot: usize, probe: &Probe) -> Range {
+        let prefix = CODE_DEFINITION.len() as u32;
+        let mut start = prefix + self.utf16(probe.span.start);
+        let mut end = prefix + self.utf16(probe.span.end);
+        if slot == 0 {
+            start = 0;
+            end += CODE_SUFFIX.len() as u32;
+        }
+        Range { start, end, slot, parent: 0 }
+    }
+}
+
+impl Plan {
+    /// The script evaluates to a factory. Its parameter is the private counter array.
+    /// Calling the factory returns the original async wrapper with its usual parameters.
+    pub fn build(code: &str) -> Option<(String, Self)> {
+        let probes = probes::collect(code)?;
+        let coords = Coordinates::new(code);
+        let mut wrapped = CODE_DEFINITION.replacen("async ", &format!("{}=>async ", probes.name), 1);
+        let prefix = wrapped.len();
+        let shifts = apply(&mut wrapped, code, &coords, &probes);
+        let plan = Self {
+            source: code.to_owned(),
+            prefix,
+            slots: probes.slots.len(),
+            shifts,
+            functions: coords.ranges(probes.slots),
+        };
+        Some((wrapped, plan))
+    }
+
+    /// V8's ScriptOrigin already subtracts the wrapper from first-line columns.
+    /// getPosition(), in contrast, is absolute and includes the outer factory.
+    pub fn corrections(&self, line: u32, column: u32) -> (u32, u32) {
+        let i = self.shifts.partition_point(|s| (s.line, s.column) <= (line, column));
+        let prefix = (self.prefix - CODE_DEFINITION.len()) as u32;
+        let Some(shift) = i.checked_sub(1).map(|i| &self.shifts[i]) else {
+            return (0, prefix);
+        };
+        let delta = if shift.line == line { shift.added_on_line } else { 0 };
+        (delta, prefix + shift.added)
+    }
+
+    pub fn write_functions(&self, out: &mut Vec<u8>, counts: &[u32]) {
+        out.push(b'[');
+        for function in &self.functions {
+            let root = function.ranges[0];
+            if root.slot != 0 && function.inactive(counts) {
+                continue;
+            }
+            if root.slot != 0 {
+                out.push(b',');
+            }
+            function.write(out, counts);
+        }
+        out.push(b']');
+    }
+}
+
+fn apply(wrapped: &mut String, code: &str, coords: &Coordinates, probes: &Probes) -> Vec<Shift> {
+    let mut shifts = Vec::with_capacity(probes.edits.len());
+    let (mut before, mut previous, mut added, mut added_on_line) = (0, 0, 0, 0);
+    for edit in probes.ordered_edits() {
+        let (line, column) = coords.line_column(edit.at);
+        if line != previous {
+            added_on_line = 0;
+        }
+        // Probe text is ASCII, with no line terminators.
+        added_on_line += edit.text.len() as u32;
+        added += edit.text.len() as u32;
+        shifts.push(Shift { line, column: column + added_on_line, added_on_line, added });
+        wrapped.push_str(&code[before..edit.at as usize]);
+        wrapped.push_str(&edit.text);
+        before = edit.at as usize;
+        previous = line;
+    }
+    wrapped.push_str(&code[before..]);
+    wrapped.push_str(CODE_SUFFIX);
+    shifts
+}
+
+impl Function {
+    fn inactive(&self, counts: &[u32]) -> bool {
+        counts[self.ranges[0].parent] == 0 && self.ranges.iter().all(|r| counts[r.slot] == 0)
+    }
+
+    fn write(&self, out: &mut Vec<u8>, counts: &[u32]) {
+        out.extend_from_slice(br#"{"functionName":"#);
+        super::push_json_str(out, &self.name);
+        out.extend_from_slice(br#","isBlockCoverage":true,"ranges":["#);
+        self.ranges[0].write(out, counts);
+        for range in &self.ranges[1..] {
+            if counts[range.slot] != counts[range.parent] {
+                out.push(b',');
+                range.write(out, counts);
+            }
+        }
+        out.extend_from_slice(b"]}");
+    }
+}
+
+impl Range {
+    fn write(&self, out: &mut Vec<u8>, counts: &[u32]) {
+        write!(
+            out,
+            r#"{{"startOffset":{},"endOffset":{},"count":{}}}"#,
+            self.start, self.end, counts[self.slot]
+        ).unwrap();
+    }
+}

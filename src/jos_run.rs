@@ -1,8 +1,13 @@
 //! The `jos-test-run/2` run unit (J-OS E↔F interface): `TURBO_JOS_RUN=<dir>` makes the runner
-//! write the run binding, test identities and outcomes, the exact code V8 compiled for every app
-//! module (with its source map and wrapper), raw V8 precise coverage per test file, and a
-//! completion marker. Coverage is collected without turbo-test's own coverage mode, so the
-//! transforms and the isolation of a run are the same with and without it.
+//! write the run binding, test identities and outcomes, the Vite output for every app
+//! module (with its source map and wrapper), V8-format coverage per test file, and a
+//! completion marker. Counters run in a private copy. Both readers use the offsets of
+//! the unmodified transform, including its original wrapper.
+pub(crate) mod counters;
+mod plan;
+mod probes;
+pub(crate) mod sites;
+
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -54,6 +59,12 @@ fn rel(path: &Path) -> String {
         .unwrap_or(path)
         .to_string_lossy()
         .replace('\\', "/")
+}
+
+fn eligible(file: &str) -> bool {
+    let abs = Path::new(file);
+    let root = repo_root();
+    (root.as_os_str().is_empty() || abs.starts_with(root)) && !file.contains('?') && abs.is_file()
 }
 
 pub(crate) struct Source {
@@ -149,11 +160,7 @@ pub(crate) fn record_vite_module(module: &crate::vite_host::InlinedModule, scrip
     }
 
     let abs = Path::new(&module.file);
-    let root = repo_root();
-    let eligible = (root.as_os_str().is_empty() || abs.starts_with(root))
-        && !module.file.contains('?')
-        && abs.is_file();
-    if !eligible {
+    if module.counters.is_none() && !eligible(&module.file) {
         vite_sources().write().unwrap().insert(module.handle, None);
         module.jos_recorded.store(true, Ordering::Release);
         return;
@@ -168,7 +175,10 @@ pub(crate) fn record_vite_module(module: &crate::vite_host::InlinedModule, scrip
     {
         let mut sources_map = sources().lock().unwrap();
         sources_map.entry(key).or_insert_with(|| {
-            let code_str = &module.wrapped[module.prefix_len..module.wrapped.len() - 3];
+            let code_str = match &module.counters {
+                Some(plan) => &plan.source,
+                None => &module.wrapped[module.prefix_len..module.wrapped.len() - 3],
+            };
             let original = std::fs::read(abs).unwrap_or_default();
             if module.is_empty_code {
                 empty_shas()
@@ -187,8 +197,8 @@ pub(crate) fn record_vite_module(module: &crate::vite_host::InlinedModule, scrip
                 write_artefact(dir, &format!("sources/{sha}.map"), map, &sha);
                 sha
             });
-            let open = &module.wrapped[..module.prefix_len];
-            let close = "\n}}";
+            let open = crate::vite_host::CODE_DEFINITION;
+            let close = crate::vite_host::CODE_SUFFIX;
             json!({
                 "t": "source",
                 "path": path,
@@ -505,6 +515,20 @@ fn push_json_str(buf: &mut Vec<u8>, s: &str) {
     serde_json::to_writer(buf, s).unwrap();
 }
 
+fn coverage_start(seq: usize, file_rel: &str, project: &str, environment: &str) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(8192);
+    buf.extend_from_slice(b"{\"seq\":");
+    buf.extend_from_slice(seq.to_string().as_bytes());
+    buf.extend_from_slice(b",\"file\":");
+    push_json_str(&mut buf, file_rel);
+    buf.extend_from_slice(b",\"project\":");
+    push_json_str(&mut buf, project);
+    buf.extend_from_slice(b",\"environment\":");
+    push_json_str(&mut buf, environment);
+    buf.extend_from_slice(b",\"scripts\":[");
+    buf
+}
+
 /// Fast raw-slice serialization of `coverage/{seq}.json`: skips `node_modules`/internal scripts via
 /// `SCRIPTS` lookup and splices matched `"url"` and `"functions"` JSON slices directly with zero
 /// `serde_json::Value` allocations. Returns `None` only on unexpected outer JSON shape.
@@ -518,16 +542,7 @@ fn filter_coverage_bytes(
 ) -> Option<Vec<u8>> {
     let mut i = find_inner_result_array_start(json_text)?;
     let bytes = json_text.as_bytes();
-    let mut buf = Vec::with_capacity(8192);
-    buf.extend_from_slice(b"{\"seq\":");
-    buf.extend_from_slice(seq.to_string().as_bytes());
-    buf.extend_from_slice(b",\"file\":");
-    push_json_str(&mut buf, file_rel);
-    buf.extend_from_slice(b",\"project\":");
-    push_json_str(&mut buf, project);
-    buf.extend_from_slice(b",\"environment\":");
-    push_json_str(&mut buf, environment);
-    buf.extend_from_slice(b",\"scripts\":[");
+    let mut buf = coverage_start(seq, file_rel, project, environment);
     let mut first = true;
     loop {
         i = skip_ws(bytes, i);
@@ -570,15 +585,50 @@ fn filter_coverage_bytes(
 /// Raw `Profiler.takePreciseCoverage` result for one test file: keep the app scripts this
 /// worker compiled, with their path and transformed hash.
 pub fn record_coverage(file: &Path, json_text: &str) {
+    write_coverage(file, Some(json_text), |_| {});
+}
+
+fn write_coverage(file: &Path, raw: Option<&str>, append: impl FnOnce(&mut Vec<u8>)) {
     let Some(dir) = dir() else { return };
     let t_cov = crate::perf_profile::start();
     let seq = COVERAGE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let file_rel = rel(file);
     let (project, environment) = file_identity(file);
-    let bytes = SCRIPTS
+    let mut bytes = match raw {
+        None => coverage_start(seq, &file_rel, &project, &environment),
+        Some(json_text) => {
+            let mut bytes = inspector_bytes(json_text, seq, &file_rel, &project, &environment);
+            // Reopen the scripts array to add modules measured by source counters.
+            bytes.truncate(bytes.len() - 2);
+            bytes
+        }
+    };
+    append(&mut bytes);
+    bytes.extend_from_slice(b"]}");
+    let cov_sha = hex(&bytes);
+    let name = format!("coverage/{seq}.json");
+    write_artefact(dir, &name, &bytes, &cov_sha);
+    events().lock().unwrap().push(json!({
+        "t": "coverage", "seq": seq, "path": name, "sha256": cov_sha,
+    }));
+    crate::perf_profile::stop(
+        t_cov,
+        &crate::perf_profile::JOS_RECORD_COV,
+        (raw.map_or(0, str::len) + bytes.len()) as u64,
+    );
+}
+
+fn inspector_bytes(
+    json_text: &str,
+    seq: usize,
+    file_rel: &str,
+    project: &str,
+    environment: &str,
+) -> Vec<u8> {
+    SCRIPTS
         .with(|s| {
             let s = s.borrow();
-            filter_coverage_bytes(json_text, &s, seq, &file_rel, &project, &environment)
+            filter_coverage_bytes(json_text, &s, seq, file_rel, project, environment)
         })
         .unwrap_or_else(|| {
             let scripts: Vec<Value> = SCRIPTS.with(|s| {
@@ -604,26 +654,16 @@ pub fn record_coverage(file: &Path, json_text: &str) {
                     })
                     .collect()
             });
-            let body = json!({
-                "seq": seq,
-                "file": file_rel,
-                "project": project,
-                "environment": environment,
-                "scripts": scripts,
-            });
-            serde_json::to_vec(&body).unwrap()
-        });
-    let cov_sha = hex(&bytes);
-    let name = format!("coverage/{seq}.json");
-    write_artefact(dir, &name, &bytes, &cov_sha);
-    events().lock().unwrap().push(json!({
-        "t": "coverage", "seq": seq, "path": name, "sha256": cov_sha,
-    }));
-    crate::perf_profile::stop(
-        t_cov,
-        &crate::perf_profile::JOS_RECORD_COV,
-        (json_text.len() + bytes.len()) as u64,
-    );
+            let mut bytes = coverage_start(seq, file_rel, project, environment);
+            for (i, script) in scripts.iter().enumerate() {
+                if i != 0 {
+                    bytes.push(b',');
+                }
+                serde_json::to_writer(&mut bytes, script).unwrap();
+            }
+            bytes.extend_from_slice(b"]}");
+            bytes
+        })
 }
 
 fn file_identity(file: &Path) -> (String, String) {
@@ -708,7 +748,7 @@ pub fn begin(files: &[PathBuf], shard: Option<(usize, usize)>) {
         "attempt": std::env::var("TURBO_JOS_ATTEMPT").ok().and_then(|a| a.parse::<u64>().ok()).unwrap_or(1),
         "turbo_hash": std::env::var("TURBO_HASH").ok(),
         "git_sha": std::env::var("TURBO_JOS_GIT_SHA").ok(),
-        "coverage": { "enabled": true, "provider": "v8-raw" },
+        "coverage": { "enabled": true, "provider": if counters::enabled() { "v8-counters" } else { "v8-raw" } },
     });
     write_file(
         &dir.join("run.json"),

@@ -7552,9 +7552,7 @@ fn is_thenable(scope: &mut v8::PinScope, val: v8::Local<v8::Value>) -> bool {
 /// ~1.5-2% faster, identical pass/fail on payroll+ui); disable with TURBO_NO_CODE_CACHE. Disabled
 /// under coverage (that path attaches a named origin + inspector and runs its own isolate).
 fn code_cache_enabled() -> bool {
-    std::env::var("TURBO_NO_CODE_CACHE").is_err()
-        && !crate::coverage::enabled()
-        && !crate::jos_run::enabled()
+    std::env::var("TURBO_NO_CODE_CACHE").is_err() && !crate::jos_run::counters::needs_inspector()
 }
 
 fn cc_path(wrapped: &str) -> PathBuf {
@@ -8368,7 +8366,8 @@ fn compile_cjs_module<'s>(
     let origin = cjs_script_origin(tc, abs);
     // A named origin (the entry file, framed app modules) shares the bytecode cache: the
     // cached data does not depend on the script's name, and V8 rejects a mismatch safely.
-    let compiled = if code_cache_enabled() {
+    let precise = start_native_coverage(tc, abs);
+    let compiled = if code_cache_enabled() && !precise {
         compile_cjs_cached(tc, code, module, origin.as_ref())
     } else {
         match &origin {
@@ -8399,6 +8398,16 @@ fn compile_cjs_module<'s>(
             (fb, None)
         }
     }
+}
+
+/// Native app code reached through require or import inside a Vite run uses V8's
+/// own counters. Dependency bytecode remains cacheable on either path.
+fn start_native_coverage(scope: &mut v8::PinScope, abs: &Path) -> bool {
+    if !crate::jos_run::counters::enabled() || !is_app_source_path(abs) {
+        return false;
+    }
+    crate::jos_run::counters::start_fallback(scope);
+    true
 }
 
 /// The wrapper of a module with a top-level `await`, which only an async function may hold:
@@ -11161,6 +11170,7 @@ fn load_graph<'s>(
             None => graph_transformed_source(scope, abs)?,
         };
         let (raw, coverage) = graph_source_with_coverage(scope, id, &dir, raw);
+        start_native_coverage(scope, abs);
         let code = v8::String::new(scope, &raw)?;
         let name = v8::String::new(scope, &abs.to_string_lossy())?;
         let options = module_hooks::host_options(scope, id);
@@ -13677,7 +13687,9 @@ fn native_call_site(
                 .get_script_name(scope)
                 .map(|n| n.to_rust_string_lossy(scope))
                 .unwrap_or_default();
-            crate::location::resolve(&name, frame.get_line_number(), frame.get_column())
+            let line = frame.get_line_number();
+            let column = crate::jos_run::counters::column(scope, frame.get_script_id(), line, frame.get_column());
+            crate::location::resolve(&name, line, column)
         })
     });
     if let Some((line, col)) = site {
@@ -16691,7 +16703,7 @@ fn run_test_file_isolated(entry_abs: &Path, plan: &EntryPlan) -> Result<TestRepo
     crate::error_stack::install(isolate);
     crate::heap_guard::arm();
     // Coverage: attach an inspector to this isolate BEFORE entering scopes (needs &mut isolate).
-    let mut collector = (crate::coverage::enabled() || crate::jos_run::enabled())
+    let mut collector = crate::jos_run::counters::needs_inspector()
         .then(|| crate::coverage::Collector::new(isolate));
 
     v8::scope!(let scope, isolate);
@@ -16746,6 +16758,8 @@ fn run_test_file_isolated(entry_abs: &Path, plan: &EntryPlan) -> Result<TestRepo
         }
         c.stop(context);
     }
+    crate::jos_run::counters::flush(scope, entry_abs);
+    crate::jos_run::counters::stop_fallback(scope);
     crate::jos_run::reset_scripts();
     drop(collector); // drop the inspector while the isolate + scope are still alive
 
@@ -17217,7 +17231,7 @@ fn run_test_file_reused(entry_abs: &Path, plan: &EntryPlan) -> Result<TestReport
             crate::heap_guard::install(&mut isolate);
             crate::error_stack::install(&mut isolate);
             *iso_cell.borrow_mut() = Some(isolate);
-            if crate::coverage::enabled() || crate::jos_run::enabled() {
+            if crate::jos_run::counters::needs_inspector() {
                 let mut guard = iso_cell.borrow_mut();
                 let collector = crate::coverage::Collector::new(guard.as_mut().unwrap());
                 REUSE_COLLECTOR.with(|c| *c.borrow_mut() = Some(collector));
@@ -17269,6 +17283,7 @@ fn run_test_file_reused(entry_abs: &Path, plan: &EntryPlan) -> Result<TestReport
         let result = run_reused_file(scope, global, entry_abs, first_file, plan);
         drop_pending_code_caches();
 
+        crate::jos_run::counters::flush(scope, entry_abs);
         // Per-file V8 precise coverage flush on reused isolates: takePreciseCoverage returns
         // block counts accumulated during this file and resets V8's counters for the next file.
         REUSE_COLLECTOR.with(|c| {
@@ -17395,6 +17410,20 @@ pub fn end_worker_reuse() {
             drop(collector);
         }
     });
+    if crate::jos_run::counters::enabled() {
+        REUSE_ISO.with(|cell| {
+            let mut borrowed = cell.borrow_mut();
+            let isolate = borrowed.as_mut().unwrap();
+            v8::scope!(let scope, isolate);
+            REUSE_CTX.with(|ctx| {
+                if let Some(ctx) = ctx.borrow().as_ref() {
+                    let context = v8::Local::new(scope, ctx);
+                    let scope = &mut v8::ContextScope::new(scope, context);
+                    crate::jos_run::counters::stop_fallback(scope);
+                }
+            });
+        });
+    }
     crate::jos_run::reset_scripts();
     clear_registry();
     // Globals: drop them while the isolate is still alive (a recycled isolate is followed by more

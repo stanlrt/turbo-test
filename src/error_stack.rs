@@ -21,6 +21,7 @@ fn prepare_stack_trace<'s>(
     error: v8::Local<'s, v8::Value>,
     sites: v8::Local<'s, v8::Array>,
 ) -> v8::Local<'s, v8::Value> {
+    crate::jos_run::sites::restore(scope, sites);
     // None: a getter or a user prepareStackTrace threw; V8 rethrows that pending exception
     format(scope, error, sites).unwrap_or_else(|| v8::undefined(scope).into())
 }

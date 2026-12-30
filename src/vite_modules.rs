@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::jos_run::counters;
 use crate::vite_host::{CachedFetch, CachedViteError, InlinedModule};
 
 pub fn enabled() -> bool {
@@ -274,17 +275,18 @@ fn vite_compile_handle(
         false,
         None,
     );
-    let record_jos = crate::jos_run::enabled()
-        && !module.file.contains("/node_modules/")
-        && !module.file.contains("\\node_modules\\")
-        && !module.filename.contains('?')
-        && !module.filename.starts_with('\0');
+    let record_jos = counters::recordable(&module.file, &module.filename);
+    let precise = record_jos && module.counters.is_none();
+    if precise {
+        counters::start_fallback(scope);
+    }
+    // Source counters are ordinary JS instructions, so their cache is safe.
     // V8's ConsumeCodeCache deserializes bytecode without block-coverage counters
     // (`isBlockCoverage: false`), silently dropping branch counts for covered modules.
     // Keep bytecode caching for `node_modules/` (never recorded in jos-run coverage)
     // while compiling recorded app modules directly so every isolate records exact
     // block coverage.
-    let use_code_cache = code_cache_enabled() && !record_jos;
+    let use_code_cache = code_cache_enabled() && !precise;
     let t_compile = crate::perf_profile::start();
     let script = if use_code_cache {
         compile_cached(scope, code, &module, &origin)
@@ -304,7 +306,7 @@ fn vite_compile_handle(
     }
     record_location_map(&module.filename, module.map_bytes.as_deref());
     note_for_frames(&module);
-    if let Some(function) = script.run(scope) {
+    if let Some(function) = counters::bind(scope, &module, script) {
         rv.set(function);
     }
 }
@@ -340,6 +342,10 @@ fn vite_compile(
         false,
         None,
     );
+    let record_jos = counters::recordable(&file, &filename);
+    if record_jos {
+        counters::start_fallback(scope);
+    }
     let t_compile = crate::perf_profile::start();
     let Some(script) = v8::Script::compile(scope, code, Some(&origin)) else {
         return;
@@ -349,11 +355,7 @@ fn vite_compile(
         &crate::perf_profile::VITE_COMPILE,
         (wrapped.len() + map.len()) as u64,
     );
-    if crate::jos_run::enabled()
-        && !file.contains("/node_modules/")
-        && !filename.contains('?')
-        && !filename.starts_with('\0')
-    {
+    if record_jos {
         let close = "\n}}";
         crate::jos_run::record_script_mapped(
             Path::new(&file),

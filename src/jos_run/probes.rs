@@ -1,0 +1,258 @@
+//! Place probes in Vite's JavaScript without reprinting it. A probe covers a span of
+//! the *input* text. The place to increment it is often different (a function's body,
+//! a switch label's first statement, the inside of an if arm).
+use oxc_allocator::Allocator;
+use oxc_ast::ast::*;
+use oxc_ast_visit::{walk, Visit};
+use oxc_parser::{ParseOptions, Parser};
+use oxc_span::{GetSpan, SourceType, Span};
+
+pub(super) struct Probe {
+    pub span: Span,
+    pub function: Option<String>,
+}
+
+pub(super) struct Edit {
+    pub at: u32,
+    pub text: String,
+    close: bool,
+}
+
+pub(super) struct Probes {
+    pub name: String,
+    pub slots: Vec<Probe>,
+    pub edits: Vec<Edit>,
+}
+
+pub(super) fn collect(code: &str) -> Option<Probes> {
+    let allocator = Allocator::default();
+    let parsed = Parser::new(&allocator, code, SourceType::mjs())
+        .with_options(ParseOptions {
+            allow_return_outside_function: true,
+            ..Default::default()
+        })
+        .parse();
+    if !parsed.errors.is_empty() || parsed.panicked {
+        return None;
+    }
+    let mut probes = Probes {
+        name: "$c".to_owned(),
+        slots: Vec::new(),
+        edits: Vec::new(),
+    };
+    // The closure binding must not capture a free variable or be shadowed, including
+    // by a binding whose spelling uses a Unicode escape.
+    while code.contains(&probes.name) {
+        probes.name.push('$');
+    }
+    probes.statement(Span::new(0, code.len() as u32), 0);
+    probes.slots[0].function = Some(String::new());
+    probes.visit_program(&parsed.program);
+    Some(probes)
+}
+
+impl Probes {
+    fn probe(&mut self, span: Span) -> usize {
+        let index = self.slots.len();
+        self.slots.push(Probe {
+            span,
+            function: None,
+        });
+        index
+    }
+
+    fn insert(&mut self, at: u32, text: String) {
+        self.edits.push(Edit {
+            at,
+            text,
+            close: false,
+        });
+    }
+
+    fn wrap(&mut self, span: Span, open: String, close: &str) {
+        self.insert(span.start, open);
+        self.edits.push(Edit {
+            at: span.end,
+            text: close.to_owned(),
+            close: true,
+        });
+    }
+
+    fn statement(&mut self, span: Span, at: u32) -> usize {
+        let id = self.probe(span);
+        self.insert(at, format!(";{}[{id}]++;", self.name));
+        id
+    }
+
+    fn expression(&mut self, span: Span, at: Span) -> usize {
+        let id = self.probe(span);
+        self.wrap(at, format!("({}[{id}]++,", self.name), ")");
+        id
+    }
+
+    fn operand(&mut self, expr: &Expression<'_>) {
+        // The function's own range wins here. Wrapping a default anonymous function
+        // or class in a comma expression would also suppress inferred names.
+        let inner = expr.without_parentheses();
+        if !inner.is_function() && !matches!(inner, Expression::ClassExpression(_)) {
+            self.expression(expr.span(), expr.span());
+        }
+    }
+
+    fn arm(&mut self, body: &Statement<'_>) {
+        let span = body.span();
+        if matches!(body, Statement::BlockStatement(_)) {
+            self.statement(span, span.start + 1);
+        } else {
+            let id = self.probe(span);
+            self.wrap(span, format!("{{{}[{id}]++;", self.name), "}");
+        }
+    }
+
+    fn body(&mut self, span: Span, body: &FunctionBody<'_>) -> usize {
+        let at = body.directives.last().map_or(body.span.start + 1, |d| d.span.end);
+        self.statement(span, at)
+    }
+
+    pub fn ordered_edits(&self) -> Vec<&Edit> {
+        // Parent probes precede their children. At a shared boundary, close the
+        // innermost first, then open in visitation order.
+        let mut edits: Vec<_> = self.edits.iter().enumerate().collect();
+        edits.sort_unstable_by_key(|(index, e)| {
+            (e.at, !e.close, if e.close { usize::MAX - index } else { *index })
+        });
+        edits.into_iter().map(|(_, edit)| edit).collect()
+    }
+}
+
+impl<'a> Visit<'a> for Probes {
+    fn visit_statements(&mut self, list: &oxc_allocator::Vec<'a, Statement<'a>>) {
+        // Only splice statements into lists. Inserting one between a label and its
+        // loop or between an if and its body would change control flow.
+        for statement in list {
+            if !matches!(statement, Statement::FunctionDeclaration(_) | Statement::EmptyStatement(_)) {
+                self.statement(statement.span(), statement.span().start);
+            }
+            self.visit_statement(statement);
+        }
+    }
+
+    fn visit_function(&mut self, f: &Function<'a>, flags: oxc_semantic::ScopeFlags) {
+        if let Some(body) = &f.body {
+            let id = self.body(f.span, body);
+            self.slots[id].function = Some(f.id.as_ref().map(|v| v.name.to_string()).unwrap_or_default());
+        }
+        walk::walk_function(self, f, flags);
+    }
+
+    fn visit_arrow_function_expression(&mut self, f: &ArrowFunctionExpression<'a>) {
+        if let Some(expr) = f.get_expression() {
+            let id = self.expression(f.span, expr.span());
+            self.slots[id].function = Some(String::new());
+            // Oxc models an expression body as a synthetic statement list.
+            self.visit_formal_parameters(&f.params);
+            self.visit_expression(expr);
+        } else {
+            let id = self.body(f.span, &f.body);
+            self.slots[id].function = Some(String::new());
+            walk::walk_arrow_function_expression(self, f);
+        }
+    }
+
+    fn visit_if_statement(&mut self, node: &IfStatement<'a>) {
+        self.arm(&node.consequent);
+        if let Some(body) = &node.alternate {
+            self.arm(body);
+        }
+        walk::walk_if_statement(self, node);
+    }
+
+    fn visit_conditional_expression(&mut self, node: &ConditionalExpression<'a>) {
+        self.operand(&node.consequent);
+        self.operand(&node.alternate);
+        walk::walk_conditional_expression(self, node);
+    }
+
+    fn visit_logical_expression(&mut self, node: &LogicalExpression<'a>) {
+        self.operand(&node.left);
+        self.operand(&node.right);
+        walk::walk_logical_expression(self, node);
+    }
+
+    fn visit_assignment_expression(&mut self, node: &AssignmentExpression<'a>) {
+        if node.operator.is_logical() {
+            self.operand(&node.right);
+        }
+        walk::walk_assignment_expression(self, node);
+    }
+
+    fn visit_switch_case(&mut self, case: &SwitchCase<'a>) {
+        let at = case.consequent.first().map_or(case.span.end, |s| s.span().start);
+        self.statement(case.span, at);
+        walk::walk_switch_case(self, case);
+    }
+
+    fn visit_for_statement(&mut self, node: &ForStatement<'a>) {
+        self.arm(&node.body);
+        if let Some(update) = &node.update {
+            self.operand(update);
+        }
+        walk::walk_for_statement(self, node);
+    }
+
+    fn visit_for_in_statement(&mut self, node: &ForInStatement<'a>) {
+        self.arm(&node.body);
+        walk::walk_for_in_statement(self, node);
+    }
+
+    fn visit_for_of_statement(&mut self, node: &ForOfStatement<'a>) {
+        self.arm(&node.body);
+        walk::walk_for_of_statement(self, node);
+    }
+
+    fn visit_while_statement(&mut self, node: &WhileStatement<'a>) {
+        self.arm(&node.body);
+        walk::walk_while_statement(self, node);
+    }
+
+    fn visit_do_while_statement(&mut self, node: &DoWhileStatement<'a>) {
+        self.arm(&node.body);
+        walk::walk_do_while_statement(self, node);
+    }
+
+    fn visit_catch_clause(&mut self, node: &CatchClause<'a>) {
+        self.statement(node.span, node.body.span.start + 1);
+        walk::walk_catch_clause(self, node);
+    }
+
+    fn visit_formal_parameter(&mut self, parameter: &FormalParameter<'a>) {
+        if let Some(value) = &parameter.initializer {
+            self.operand(value);
+        }
+        walk::walk_formal_parameter(self, parameter);
+    }
+
+    fn visit_assignment_pattern(&mut self, node: &AssignmentPattern<'a>) {
+        self.operand(&node.right);
+        walk::walk_assignment_pattern(self, node);
+    }
+
+    fn visit_assignment_target_with_default(&mut self, node: &AssignmentTargetWithDefault<'a>) {
+        self.operand(&node.init);
+        walk::walk_assignment_target_with_default(self, node);
+    }
+
+    fn visit_assignment_target_property_identifier(&mut self, node: &AssignmentTargetPropertyIdentifier<'a>) {
+        if let Some(value) = &node.init {
+            self.operand(value);
+        }
+        walk::walk_assignment_target_property_identifier(self, node);
+    }
+
+    fn visit_property_definition(&mut self, node: &PropertyDefinition<'a>) {
+        if let Some(value) = &node.value {
+            self.operand(value);
+        }
+        walk::walk_property_definition(self, node);
+    }
+}
