@@ -256,8 +256,14 @@ it('executes a copy outside the closure', () => {
 #[test]
 fn fresh_isolate_records_vite_and_native_require_in_one_flush() {
     let p = project("jos-mixed");
-    p.file("vitest.config.js", "export default { test: { isolate: true } };");
-    p.file("native.cjs", "module.exports = function add(n) { return n + 10; };");
+    p.file(
+        "vitest.config.js",
+        "export default { test: { isolate: true } };",
+    );
+    p.file(
+        "native.cjs",
+        "module.exports = function add(n) { return n + 10; };",
+    );
     p.file("app.ts", "export const twice = (n) => n * 2;");
     p.file(
         "t.test.ts",
@@ -274,8 +280,18 @@ it('mixed', () => { expect(twice(add(2))).toBe(24); });"#,
     let first = coverage.next().unwrap()["path"].as_str().unwrap();
     assert!(coverage.next().is_none());
     let flush = json(&p, &format!("unit/{first}"));
-    let native = flush["scripts"].as_array().unwrap().iter().find(|s| s["path"] == "native.cjs").unwrap();
-    assert!(native["functions"].as_array().unwrap().iter().any(|f| {
-        f["functionName"] == "add" && f["ranges"][0]["count"] == 1
-    }), "{native}");
+    let native = flush["scripts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["path"] == "native.cjs")
+        .unwrap();
+    assert!(
+        native["functions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| { f["functionName"] == "add" && f["ranges"][0]["count"] == 1 }),
+        "{native}"
+    );
 }

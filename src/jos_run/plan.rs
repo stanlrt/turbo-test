@@ -170,7 +170,8 @@ impl Plan {
             let added = count.checked_sub(1).map_or(0, |i| self.shifts[i].added);
             at.checked_sub(added as usize)
         };
-        self.source.get(original(start)?..original(start + text.len())?)
+        self.source
+            .get(original(start)?..original(start + text.len())?)
     }
 
     pub fn write_functions(&self, out: &mut Vec<u8>, counts: &[u32]) {

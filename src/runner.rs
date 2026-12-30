@@ -7555,6 +7555,10 @@ fn code_cache_enabled() -> bool {
     std::env::var("TURBO_NO_CODE_CACHE").is_err() && !crate::jos_run::counters::needs_inspector()
 }
 
+fn can_cache_native(scope: &v8::PinScope) -> bool {
+    code_cache_enabled() && !crate::jos_run::counters::precise(scope)
+}
+
 fn cc_path(wrapped: &str) -> PathBuf {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -8367,7 +8371,7 @@ fn compile_cjs_module<'s>(
     // A named origin (the entry file, framed app modules) shares the bytecode cache: the
     // cached data does not depend on the script's name, and V8 rejects a mismatch safely.
     let precise = start_native_coverage(tc, abs);
-    let compiled = if code_cache_enabled() && !precise && !crate::jos_run::counters::precise(tc) {
+    let compiled = if can_cache_native(tc) && !precise {
         compile_cjs_cached(tc, code, module, origin.as_ref())
     } else {
         match &origin {
@@ -11016,6 +11020,15 @@ struct SharedEsmSource {
     code_cache: std::sync::RwLock<Option<Arc<[u8]>>>,
 }
 
+impl SharedEsmSource {
+    fn code<'s>(&self, scope: &mut v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::String>> {
+        match self.one_byte {
+            Some(bytes) => v8::String::new_external_onebyte_static(scope, bytes),
+            None => v8::String::new(scope, &self.raw),
+        }
+    }
+}
+
 type PendingEsmCodeCache = (
     Arc<SharedEsmSource>,
     v8::Global<v8::UnboundModuleScript>,
@@ -11077,72 +11090,92 @@ fn shared_esm_source_for(
     Some(entry)
 }
 
+fn defer_esm_cache(
+    scope: &mut v8::PinScope,
+    shared: &Arc<SharedEsmSource>,
+    module: v8::Local<v8::Module>,
+    consumed: Option<usize>,
+) {
+    let unbound = v8::Global::new(scope, module.get_unbound_module_script(scope));
+    PENDING_ESM_CODE_CACHES.with(|p| p.borrow_mut().push((Arc::clone(shared), unbound, consumed)));
+}
+
+/// Refresh after a rejection and on exponentially spaced cache hits.
+fn refresh_esm_cache(
+    scope: &mut v8::PinScope,
+    shared: &Arc<SharedEsmSource>,
+    module: v8::Local<v8::Module>,
+    rejected: bool,
+    consumed: usize,
+) {
+    if rejected {
+        *shared.code_cache.write().unwrap() = None;
+        return defer_esm_cache(scope, shared, module, None);
+    }
+    let due = ESM_CACHE_HITS.with(|hits| {
+        let mut hits = hits.borrow_mut();
+        let n = hits.entry(Arc::as_ptr(shared) as usize).or_insert(0);
+        *n += 1;
+        n.is_power_of_two()
+    });
+    if due {
+        defer_esm_cache(scope, shared, module, Some(consumed));
+    }
+}
+
+/// A cache miss without a JS exception permits a normal compilation.
+fn consume_esm_cache<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    abs: &Path,
+    shared: &Arc<SharedEsmSource>,
+    origin: &v8::ScriptOrigin,
+    code: v8::Local<'s, v8::String>,
+    bytes: &[u8],
+) -> Result<Option<v8::Local<'s, v8::Module>>, ()> {
+    use v8::script_compiler as sc;
+    let cached = v8::CachedData::new(bytes);
+    let mut source = sc::Source::new_with_cached_data(code, Some(origin), cached);
+    let tc = std::pin::pin!(v8::TryCatch::new(scope));
+    let tc = &mut tc.init();
+    let compiled = sc::compile_module2(
+        tc,
+        &mut source,
+        sc::CompileOptions::ConsumeCodeCache,
+        sc::NoCacheReason::NoReason,
+    );
+    if let Some(module) = compiled {
+        let rejected = source.get_cached_data().is_none_or(|c| c.rejected());
+        refresh_esm_cache(tc, shared, module, rejected, bytes.len());
+        return Ok(Some(module));
+    }
+    if let Some(exc) = tc.exception() {
+        let exc = vite_compile_error(tc, abs, exc);
+        tc.throw_exception(exc);
+        return Err(());
+    }
+    Ok(None)
+}
+
 fn compile_shared_esm_module<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     abs: &Path,
     shared: &Arc<SharedEsmSource>,
     origin: &v8::ScriptOrigin,
 ) -> Option<v8::Local<'s, v8::Module>> {
-    use v8::script_compiler as sc;
-    let code = match shared.one_byte {
-        Some(bytes) => v8::String::new_external_onebyte_static(scope, bytes)?,
-        None => v8::String::new(scope, &shared.raw)?,
-    };
-    let cache = code_cache_enabled() && !crate::jos_run::counters::precise(scope);
-    let cached_bytes = if cache {
-        shared.code_cache.read().unwrap().clone()
-    } else {
-        None
-    };
-    if let Some(bytes) = cached_bytes {
-        let cached = v8::CachedData::new(&bytes);
-        let mut source = sc::Source::new_with_cached_data(code, Some(origin), cached);
-        let tc = std::pin::pin!(v8::TryCatch::new(scope));
-        let tc = &mut tc.init();
-        let compiled = sc::compile_module2(
-            tc,
-            &mut source,
-            sc::CompileOptions::ConsumeCodeCache,
-            sc::NoCacheReason::NoReason,
-        );
-        let rejected = source.get_cached_data().is_none_or(|c| c.rejected());
-        if let Some(m) = compiled {
-            let ptr_key = Arc::as_ptr(shared) as usize;
-            if rejected {
-                *shared.code_cache.write().unwrap() = None;
-                let unbound = v8::Global::new(tc, m.get_unbound_module_script(tc));
-                PENDING_ESM_CODE_CACHES
-                    .with(|p| p.borrow_mut().push((Arc::clone(shared), unbound, None)));
-            } else {
-                let due = ESM_CACHE_HITS.with(|h| {
-                    let mut h = h.borrow_mut();
-                    let n = h.entry(ptr_key).or_insert(0);
-                    *n += 1;
-                    n.is_power_of_two()
-                });
-                if due {
-                    let unbound = v8::Global::new(tc, m.get_unbound_module_script(tc));
-                    PENDING_ESM_CODE_CACHES.with(|p| {
-                        p.borrow_mut()
-                            .push((Arc::clone(shared), unbound, Some(bytes.len())))
-                    });
-                }
-            }
-            return Some(m);
-        }
-        if let Some(exc) = tc.exception() {
-            let exc = vite_compile_error(tc, abs, exc);
-            tc.throw_exception(exc);
-            return None;
+    let code = shared.code(scope)?;
+    let cache = can_cache_native(scope);
+    let cached = cache.then(|| shared.code_cache.read().unwrap().clone()).flatten();
+    if let Some(bytes) = cached {
+        if let Some(module) = consume_esm_cache(scope, abs, shared, origin, code, &bytes).ok()? {
+            return Some(module);
         }
     }
-    let mut source = sc::Source::new(code, Some(origin));
-    let m = compile_graph_module(scope, abs, &mut source)?;
+    let mut source = v8::script_compiler::Source::new(code, Some(origin));
+    let module = compile_graph_module(scope, abs, &mut source)?;
     if cache {
-        let unbound = v8::Global::new(scope, m.get_unbound_module_script(scope));
-        PENDING_ESM_CODE_CACHES.with(|p| p.borrow_mut().push((Arc::clone(shared), unbound, None)));
+        defer_esm_cache(scope, shared, module, None);
     }
-    Some(m)
+    Some(module)
 }
 
 fn load_graph<'s>(
@@ -11157,39 +11190,7 @@ fn load_graph<'s>(
         return load_missing_requests(scope, id, module).map(|()| module);
     }
     let dir = graph_dir(abs);
-    let hooked = node_source(id);
-    let use_shared_esm = hooked.is_none()
-        && !crate::coverage::enabled()
-        && !jest_esm_mocks::native_mode()
-        && abs.components().any(|c| c.as_os_str() == "node_modules");
-    let module = if use_shared_esm {
-        let shared = shared_esm_source_for(scope, abs, &dir)?;
-        let name = v8::String::new(scope, &abs.to_string_lossy())?;
-        let options = module_hooks::host_options(scope, id);
-        let origin = module_origin(scope, name, options);
-        compile_shared_esm_module(scope, abs, &shared, &origin)?
-    } else {
-        let raw = match &hooked {
-            Some(source) => node_script(scope, abs, source)?,
-            None => graph_transformed_source(scope, abs)?,
-        };
-        let (raw, coverage) = graph_source_with_coverage(scope, id, &dir, raw);
-        start_native_coverage(scope, abs);
-        let code = v8::String::new(scope, &raw)?;
-        let name = v8::String::new(scope, &abs.to_string_lossy())?;
-        let options = module_hooks::host_options(scope, id);
-        let origin = module_origin(scope, name, options);
-        let mut source = v8::script_compiler::Source::new(code, Some(&origin));
-        let module = compile_graph_module(scope, abs, &mut source)?;
-        if crate::jos_run::enabled() && is_app_source_path(abs) {
-            if let Some(id) = module.script_id() {
-                record_jos_script(abs, id, &raw, 0);
-            }
-        }
-        remember_graph_coverage(abs, module, coverage);
-        module
-    };
-
+    let module = compile_graph_source(scope, id, abs, &dir)?;
     let hash = module.get_identity_hash().get();
     let global = v8::Global::new(scope, module);
     REGISTRY.with(|r| {
@@ -11202,6 +11203,60 @@ fn load_graph<'s>(
         REGISTRY.with(|r| r.borrow_mut().esm_incomplete.insert(id.to_path_buf()));
         return None;
     }
+    Some(module)
+}
+
+fn share_esm(abs: &Path) -> bool {
+    !crate::coverage::enabled() && !jest_esm_mocks::native_mode() && in_node_modules(abs)
+}
+
+fn graph_origin<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    id: &Path,
+    abs: &Path,
+) -> Option<v8::ScriptOrigin<'s>> {
+    let name = v8::String::new(scope, &abs.to_string_lossy())?;
+    let options = module_hooks::host_options(scope, id);
+    Some(module_origin(scope, name, options))
+}
+
+fn compile_graph_source<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    id: &Path,
+    abs: &Path,
+    dir: &Path,
+) -> Option<v8::Local<'s, v8::Module>> {
+    let raw = match node_source(id) {
+        None if share_esm(abs) => {
+            let shared = shared_esm_source_for(scope, abs, dir)?;
+            let origin = graph_origin(scope, id, abs)?;
+            return compile_shared_esm_module(scope, abs, &shared, &origin);
+        }
+        Some(source) => node_script(scope, abs, &source),
+        None => graph_transformed_source(scope, abs),
+    }?;
+    compile_app_esm(scope, id, abs, dir, raw)
+}
+
+fn compile_app_esm<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    id: &Path,
+    abs: &Path,
+    dir: &Path,
+    raw: String,
+) -> Option<v8::Local<'s, v8::Module>> {
+    let (raw, coverage) = graph_source_with_coverage(scope, id, dir, raw);
+    start_native_coverage(scope, abs);
+    let code = v8::String::new(scope, &raw)?;
+    let origin = graph_origin(scope, id, abs)?;
+    let mut source = v8::script_compiler::Source::new(code, Some(&origin));
+    let module = compile_graph_module(scope, abs, &mut source)?;
+    if crate::jos_run::enabled() && is_app_source_path(abs) {
+        if let Some(id) = module.script_id() {
+            record_jos_script(abs, id, &raw, 0);
+        }
+    }
+    remember_graph_coverage(abs, module, coverage);
     Some(module)
 }
 
@@ -16693,7 +16748,11 @@ impl Drop for FreshBackendCleanup {
 
 /// An isolate takes either precise coverage of the entire graph, or source
 /// counters with precise ranges only for the scripts that need them.
-fn take_coverage(scope: &mut v8::PinScope, file: &Path, collector: Option<&mut crate::coverage::Collector>) {
+fn take_coverage(
+    scope: &mut v8::PinScope,
+    file: &Path,
+    collector: Option<&mut crate::coverage::Collector>,
+) {
     let Some(c) = collector else {
         return crate::jos_run::counters::flush(scope, file);
     };

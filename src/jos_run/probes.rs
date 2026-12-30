@@ -128,7 +128,10 @@ impl Probes {
             // defaults. A static block runs exactly once per class evaluation.
             Expression::ClassExpression(class) => {
                 let id = self.probe(expr.span());
-                self.insert(class.body.span.start + 1, format!("static{{{}[{id}]++;}}", self.name));
+                self.insert(
+                    class.body.span.start + 1,
+                    format!("static{{{}[{id}]++;}}", self.name),
+                );
             }
             _ => {
                 self.expression(expr.span(), expr.span());

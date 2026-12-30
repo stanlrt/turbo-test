@@ -580,15 +580,7 @@ pub fn serve(
     out_dir: &Path,
     prewarm_workers: usize,
 ) -> Result<PathBuf, String> {
-    SHUTTING_DOWN.store(false, Ordering::Release);
-    clear_caches();
-    for flag in slot_ready() {
-        flag.store(false, Ordering::Release);
-    }
-    for flag in slot_spawned() {
-        flag.store(false, Ordering::Release);
-    }
-    idle_queue().0.lock().unwrap().clear();
+    reset_service();
     std::fs::create_dir_all(out_dir)
         .map_err(|e| format!("cannot create {}: {e}", out_dir.display()))?;
     *HOST_OUT_DIR.lock().unwrap_or_else(|e| e.into_inner()) = Some(out_dir.to_path_buf());
@@ -620,6 +612,18 @@ pub fn serve(
     *pool()[0].lock().unwrap() = Some(service);
     mark_slot_ready(0);
     Ok(resolved)
+}
+
+fn reset_service() {
+    SHUTTING_DOWN.store(false, Ordering::Release);
+    clear_caches();
+    for flag in slot_ready() {
+        flag.store(false, Ordering::Release);
+    }
+    for flag in slot_spawned() {
+        flag.store(false, Ordering::Release);
+    }
+    idle_queue().0.lock().unwrap().clear();
 }
 
 fn spawn_pool_range(start: usize, target: usize) {
@@ -746,6 +750,11 @@ pub fn request(message: &str) -> Result<String, String> {
     }
     drop(guard);
     drop(slot);
+    record_request(message, &reply, lock_ns, rpc_t);
+    reply
+}
+
+fn record_request(message: &str, reply: &Result<String, String>, lock_ns: u64, rpc_t: Option<Instant>) {
     if let Some(rpc_t) = rpc_t {
         let rpc_ns = rpc_t.elapsed().as_nanos() as u64;
         let bytes = reply.as_ref().map(|r| r.len() as u64).unwrap_or(0);
@@ -759,7 +768,6 @@ pub fn request(message: &str) -> Result<String, String> {
             crate::perf_profile::VITE_UNCOVERED.add(rpc_ns, bytes);
         }
     }
-    reply
 }
 
 // ---- Cross-isolate module, fetch, resolve, and bytecode cache ---------------------------------
@@ -1005,30 +1013,7 @@ fn canonical_fetch_importer<'a>(url: &str, importer: &'a str) -> &'a str {
     }
 }
 
-fn intern_module(key: ModIdKey, file: &str, code: &str, coverage_map: Option<&Value>) -> usize {
-    if let Some(&handle) = modules_by_id().read().unwrap().get(&key) {
-        return handle;
-    }
-
-    // Parsing the transform must not block workers fetching unrelated modules.
-    let filename = key.2.strip_prefix("mock:").unwrap_or(&key.2).to_string();
-    let record_jos = crate::jos_run::counters::recordable(file, &filename);
-    let is_empty_code = code.trim().is_empty();
-    let (wrapped_string, counters) = match crate::jos_run::counters::prepare(record_jos, code) {
-        Some((wrapped, plan)) => (wrapped, Some(plan)),
-        None => (format!("{CODE_DEFINITION}{code}{CODE_SUFFIX}"), None),
-    };
-    let mut by_id = modules_by_id().write().unwrap();
-    if let Some(&handle) = by_id.get(&key) {
-        return handle;
-    }
-    let (wrapped, one_byte): (Cow<'static, str>, Option<&'static [u8]>) =
-        if wrapped_string.is_ascii() {
-            let leaked: &'static str = Box::leak(wrapped_string.into_boxed_str());
-            (Cow::Borrowed(leaked), Some(leaked.as_bytes()))
-        } else {
-            (Cow::Owned(wrapped_string), None)
-        };
+fn module_metadata(code: &str, coverage_map: Option<&Value>) -> (String, Option<Vec<u8>>) {
     let jos = crate::jos_run::enabled();
     let transformed_sha256 = if jos {
         hex_sha256(code.as_bytes())
@@ -1043,6 +1028,34 @@ fn intern_module(key: ModIdKey, file: &str, code: &str, coverage_map: Option<&Va
     } else {
         None
     };
+    (transformed_sha256, map_bytes)
+}
+
+fn intern_module(key: ModIdKey, file: &str, code: &str, coverage_map: Option<&Value>) -> usize {
+    if let Some(&handle) = modules_by_id().read().unwrap().get(&key) {
+        return handle;
+    }
+
+    // Parsing the transform must not block workers fetching unrelated modules.
+    let filename = key.2.strip_prefix("mock:").unwrap_or(&key.2).to_string();
+    let record_jos = crate::jos_run::counters::recordable(file, &filename);
+    let is_empty_code = code.trim().is_empty();
+    let (wrapped_string, counters) = match crate::jos_run::counters::prepare(record_jos, code) {
+        Some((wrapped, plan)) => (wrapped, Some(plan)),
+        None => (format!("{CODE_DEFINITION}{code}{CODE_SUFFIX}"), None),
+    };
+    let (transformed_sha256, map_bytes) = module_metadata(code, coverage_map);
+    let mut by_id = modules_by_id().write().unwrap();
+    if let Some(&handle) = by_id.get(&key) {
+        return handle;
+    }
+    let (wrapped, one_byte): (Cow<'static, str>, Option<&'static [u8]>) =
+        if wrapped_string.is_ascii() {
+            let leaked: &'static str = Box::leak(wrapped_string.into_boxed_str());
+            (Cow::Borrowed(leaked), Some(leaked.as_bytes()))
+        } else {
+            (Cow::Owned(wrapped_string), None)
+        };
     let mut list = modules_list().write().unwrap();
     let handle = list.len();
     list.push(Arc::new(InlinedModule {
@@ -1163,9 +1176,11 @@ fn fetch_module_rpc(eff_project: String, env: &str, url: &str, importer: &str) -
             .add(rpc_t.elapsed().as_nanos() as u64, raw.len() as u64);
     }
     drop(guard);
+    // This host can now return a cachedId. Publish the module handle before
+    // letting it serve the next request. Other hosts remain available.
+    let result = parse_fetch_reply(eff_project, env, url, &raw);
     drop(slot);
-
-    parse_fetch_reply(eff_project, env, url, &raw)
+    result
 }
 
 fn parse_fetch_reply(eff_project: String, env: &str, url: &str, raw: &str) -> FetchResult {
@@ -1339,7 +1354,11 @@ pub fn resolve_id_structured(
     drop(guard);
     drop(slot);
 
-    let reply: Value = serde_json::from_str(&raw_reply).map_err(|e| CachedViteError {
+    cache_resolution(key, raw, &raw_reply)
+}
+
+fn cache_resolution(key: ResolveKey, raw: &str, raw_reply: &str) -> ResolveResult {
+    let reply: Value = serde_json::from_str(raw_reply).map_err(|e| CachedViteError {
         name: None,
         message: format!("unreadable Vite host reply to resolve {raw}: {e}"),
         stack: None,

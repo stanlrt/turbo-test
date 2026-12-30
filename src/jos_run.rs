@@ -10,8 +10,8 @@ pub(crate) mod sites;
 
 use serde::Deserialize;
 use serde_json::{json, value::RawValue, Value};
-use std::borrow::Cow;
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -346,7 +346,13 @@ struct Script<'a> {
 }
 
 impl Source {
-    fn write_script(&self, out: &mut Vec<u8>, id: i32, url: &str, functions: impl FnOnce(&mut Vec<u8>)) {
+    fn write_script(
+        &self,
+        out: &mut Vec<u8>,
+        id: i32,
+        url: &str,
+        functions: impl FnOnce(&mut Vec<u8>),
+    ) {
         if out.last() != Some(&b'[') {
             out.push(b',');
         }
@@ -411,7 +417,8 @@ fn write_coverage(file: &Path, raw: Option<&str>, append: impl FnOnce(&mut Vec<u
     let (project, environment) = file_identity(file);
     let mut bytes = coverage_start(seq, &file_rel, &project, &environment);
     if let Some(raw) = raw {
-        SCRIPTS.with(|s| append_inspector(&mut bytes, raw, &s.borrow()))
+        SCRIPTS
+            .with(|s| append_inspector(&mut bytes, raw, &s.borrow()))
             .expect("invalid Profiler.takePreciseCoverage response");
     }
     append(&mut bytes);

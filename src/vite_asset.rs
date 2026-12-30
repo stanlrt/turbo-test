@@ -98,7 +98,11 @@ pub fn value(id: &Path, root: &Path) -> Option<String> {
     if !has_flag(query, "url") && !known(file) {
         return None;
     }
-    if let Some(inline) = try_inline_svg(&id, file, query) {
+    asset_url(&id, file, query, root)
+}
+
+fn asset_url(id: &str, file: &str, query: Option<&str>, root: &Path) -> Option<String> {
+    if let Some(inline) = try_inline_svg(id, file, query) {
         return Some(inline);
     }
     if has_flag(query, "inline") {

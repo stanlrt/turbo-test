@@ -61,7 +61,10 @@ pub(crate) fn bind<'s>(
         .expect("recorded Vite source");
     let buffer = buffer_for(scope, id, plan.slots);
     let array = v8::Float64Array::new(scope, buffer, 0, plan.slots)?;
-    if scope.get_slot::<Scripts>().is_some_and(|s| s.by_id.is_empty()) {
+    if scope
+        .get_slot::<Scripts>()
+        .is_some_and(|s| s.by_id.is_empty())
+    {
         install_function_source(scope, function)?;
     }
     let Some(scripts) = scope.get_slot_mut::<Scripts>() else {
@@ -102,8 +105,7 @@ fn install_function_source(scope: &mut v8::PinScope, factory: v8::Local<v8::Valu
         .data(original)
         .build(scope)?;
     function.set_name(key);
-    prototype.set(scope, key.into(), function.into())?;
-    Some(())
+    prototype.set(scope, key.into(), function.into()).and_then(|set| set.then_some(()))
 }
 
 fn function_source(
@@ -111,13 +113,21 @@ fn function_source(
     args: v8::FunctionCallbackArguments,
     mut rv: v8::ReturnValue,
 ) {
-    let Ok(original) = v8::Local::<v8::Function>::try_from(args.data()) else { return };
+    let Ok(original) = v8::Local::<v8::Function>::try_from(args.data()) else {
+        return;
+    };
     let receiver: v8::Local<v8::Value> = args.this().into();
-    let Some(text) = original.call(scope, receiver, &[]) else { return };
+    let Some(text) = original.call(scope, receiver, &[]) else {
+        return;
+    };
     rv.set(text);
-    let Ok(function) = v8::Local::<v8::Function>::try_from(receiver) else { return };
+    let Ok(function) = v8::Local::<v8::Function>::try_from(receiver) else {
+        return;
+    };
     let id = function.script_id();
-    let Some(script) = scope.get_slot::<Scripts>().and_then(|s| s.by_id.get(&id)) else { return };
+    let Some(script) = scope.get_slot::<Scripts>().and_then(|s| s.by_id.get(&id)) else {
+        return;
+    };
     let module = Arc::clone(&script.module);
     let plan = Arc::clone(&script.plan);
     let text = text.to_rust_string_lossy(scope);
@@ -155,9 +165,10 @@ impl Instance {
             let value = f64::from_ne_bytes(std::array::from_fn(|i| bytes[i].replace(0)));
             counts.push(value as u32);
         }
-        self.source.write_script(out, id, &self.module.filename, |out| {
-            self.plan.write_functions(out, counts)
-        });
+        self.source
+            .write_script(out, id, &self.module.filename, |out| {
+                self.plan.write_functions(out, counts)
+            });
     }
 }
 
@@ -196,7 +207,9 @@ pub(crate) fn flush(scope: &mut v8::PinScope, file: &Path) {
         return;
     }
     let mut collector = scope.remove_slot::<Collector>();
-    let raw = collector.as_mut().map(|c| c.take().expect("missing V8 coverage response"));
+    let raw = collector
+        .as_mut()
+        .map(|c| c.take().expect("missing V8 coverage response"));
     if let Some(collector) = collector {
         scope.set_slot(collector);
     }
