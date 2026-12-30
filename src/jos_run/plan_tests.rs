@@ -14,7 +14,7 @@ fn location(code: &str, marker: &str) -> (u32, u32) {
 
 #[test]
 fn original_positions_survive_astral_text_nested_probes_and_all_js_line_endings() {
-    let code = "const x = '🧩'; alpha(x);\r\nif (x) beta(x);\r\
+    let code = "const x = '🧩'; x?.alpha(x);\r\nif (x) x?.beta?.();\r\
                 const y = x ? gamma() : 0;\u{2028}x && delta();\u{2029}epsilon();\nzeta();";
     let (script, plan) = Plan::build(code).unwrap();
     for (i, name) in ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"]
@@ -36,12 +36,12 @@ fn original_positions_survive_astral_text_nested_probes_and_all_js_line_endings(
 
 #[test]
 fn escaped_bindings_and_user_text_cannot_be_mistaken_for_a_counter() {
-    let function = r#"function kept() { return "🧩;$c[1]++;"; }"#;
+    let function = r#"function kept(x) { x?.a(1); x?.b?.(); return "🧩;$c[1]++;"; }"#;
     let code = format!(r#"const \u0024c\u0024 = 4; {function}"#);
     let (script, plan) = Plan::build(&code).unwrap();
     let start = script.find("function kept").unwrap();
     let end = script.len() - CODE_SUFFIX.len();
-    assert!(script[..plan.prefix].contains("$c$$=>"));
+    assert!(script[..plan.prefix].contains("($c$$,$c$$g="));
     assert_eq!(
         plan.original_function(&script, &script[start..end]),
         Some(function)

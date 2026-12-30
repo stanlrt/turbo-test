@@ -412,20 +412,26 @@ fn coverage_keeps_stack_strings_structured_sites_task_locations_and_inline_updat
     p.file(
         "app.ts",
         r#"export function caller(x: boolean) {
-  const tag = "🌐"; if (x) return new Error(tag).stack;
+  const tag = "🌐"; tag?.valueOf?.(); if (x) return new Error(tag).stack;
 }
+export function missing(api) { return api?.load(1); }
+export function empty(api) { return api?.load(); }
 "#,
     );
     let entry = r#"import { it, expect } from 'vitest';
 import { writeFileSync } from 'node:fs';
-import { caller } from './app';
+import { caller, missing, empty } from './app';
 const id = (x: string) => x; it('sites', () => {
   const text = caller(true);
   const old = Error.prepareStackTrace;
   Error.prepareStackTrace = (_, sites) => sites.slice(0, 2).map(s => [s.getLineNumber(), s.getColumnNumber(), s.getPosition(), String(s)]);
   const structured = caller(true);
   Error.prepareStackTrace = old;
-  writeFileSync('positions.json', JSON.stringify([text.split('\n').slice(0, 3), structured]));
+  const messages = [missing, empty].map(fn => {
+    try { fn({}); } catch (error) { return error.message; }
+  });
+  expect(messages.every(message => message.includes('load'))).toBe(true);
+  writeFileSync('positions.json', JSON.stringify([text.split('\n').slice(0, 3), structured, messages]));
   expect(id('first')).toMatchInlineSnapshot(); expect(id('second')).toMatchInlineSnapshot();
 });
 "#;
@@ -468,7 +474,7 @@ export const obj = {
 };
 export const choose = (yes) => yes ? class Selected {} : class Omitted {};
 export function anonymous(cls = class {}) { return cls.name; }
-export const serial = (n) => { const value = n + 2; return value; };
+export const serial = (n) => { const value = n + 2; return value?.valueOf?.(); };
 "#,
     );
     p.file(

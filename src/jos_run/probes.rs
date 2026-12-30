@@ -105,7 +105,9 @@ impl Probes {
         // avoids passing an extra argument or consulting Array.prototype.
         let mut params = name.clone();
         if self.guard {
-            params.push_str(&format!(",{name}g=(i,x)=>(x===null||x===void 0||{name}[i]++,x)"));
+            params.push_str(&format!(
+                ",{name}g=(i,x)=>(x===null||x===void 0||{name}[i]++,x)"
+            ));
         }
         if self.empty_arguments {
             params.push_str(&format!(",{name}e="));
@@ -164,10 +166,10 @@ impl Probes {
         }
     }
 
-    fn optional_call(&mut self, call: &CallExpression<'_>) {
+    fn optional_arguments(&mut self, call: &CallExpression<'_>, start: u32) {
         // Wrapping the callee would lose the receiver of obj.method?.().
         // Argument evaluation happens only after the nullish check.
-        let tail = Span::new(call.callee.span().end, self.chain_end);
+        let tail = Span::new(start, self.chain_end);
         match call.arguments.first() {
             Some(Argument::SpreadElement(spread)) => {
                 self.expression(tail, spread.argument.span());
@@ -295,7 +297,16 @@ impl<'a> Visit<'a> for Probes {
 
     fn visit_call_expression(&mut self, node: &CallExpression<'a>) {
         if node.optional {
-            self.optional_call(node);
+            self.optional_arguments(node, node.callee.span().end);
+        } else if let Expression::StaticMemberExpression(member) = &node.callee {
+            if member.optional {
+                // Leave api?.load intact in V8's "is not a function" message.
+                // The first argument also witnesses a non-nullish base here.
+                self.optional_arguments(node, member.object.span().end);
+                self.visit_expression(&member.object);
+                self.visit_arguments(&node.arguments);
+                return;
+            }
         }
         walk::walk_call_expression(self, node);
     }
