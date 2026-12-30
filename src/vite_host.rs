@@ -754,7 +754,12 @@ pub fn request(message: &str) -> Result<String, String> {
     reply
 }
 
-fn record_request(message: &str, reply: &Result<String, String>, lock_ns: u64, rpc_t: Option<Instant>) {
+fn record_request(
+    message: &str,
+    reply: &Result<String, String>,
+    lock_ns: u64,
+    rpc_t: Option<Instant>,
+) {
     if let Some(rpc_t) = rpc_t {
         let rpc_ns = rpc_t.elapsed().as_nanos() as u64;
         let bytes = reply.as_ref().map(|r| r.len() as u64).unwrap_or(0);

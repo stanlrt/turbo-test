@@ -1185,7 +1185,8 @@ fn share_resolution(spec: &str, from_dir: &Path, cfg: u64) -> bool {
 }
 
 fn shared_resolution(key: &ResolveKey, spec: &str, from_dir: &Path, esm: bool) -> Option<PathBuf> {
-    static GLOBAL_RES_MEMO: std::sync::OnceLock<std::sync::RwLock<ResolveMemo>> = std::sync::OnceLock::new();
+    static GLOBAL_RES_MEMO: std::sync::OnceLock<std::sync::RwLock<ResolveMemo>> =
+        std::sync::OnceLock::new();
     let memo = GLOBAL_RES_MEMO.get_or_init(|| std::sync::RwLock::new(HashMap::new()));
     if let Some(value) = memo.read().unwrap().get(key).cloned() {
         return value;
@@ -9992,11 +9993,11 @@ fn failed_esm_require(scope: &mut v8::PinScope, rv: &mut v8::ReturnValue, abs: &
     throw(scope, &format!("failed to load ESM {spec}"));
 }
 
-fn require_node_esm(
-    scope: &mut v8::PinScope,
+fn require_node_esm<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
     rv: &mut v8::ReturnValue,
     args: &v8::FunctionCallbackArguments,
-    module: v8::Local<v8::Module>,
+    module: v8::Local<'s, v8::Module>,
     abs: &Path,
 ) {
     // (an import that became a require waits for the module)
@@ -11222,7 +11223,9 @@ fn compile_shared_esm_module<'s>(
 ) -> Option<v8::Local<'s, v8::Module>> {
     let code = shared.code(scope)?;
     let cache = can_cache_native(scope);
-    let cached = cache.then(|| shared.code_cache.read().unwrap().clone()).flatten();
+    let cached = cache
+        .then(|| shared.code_cache.read().unwrap().clone())
+        .flatten();
     if let Some(bytes) = cached {
         if let Some(module) = consume_esm_cache(scope, abs, shared, origin, code, &bytes).ok()? {
             return Some(module);
@@ -12796,7 +12799,8 @@ fn dynamic_import<'s>(
     let spec = specifier.to_rust_string_lossy(scope);
 
     // Layer B: configured barrel -> lazy Proxy namespace (await import('@mui/icons-material')).
-    let stub = lazy_stub_match(&spec).and_then(|(key, def)| ensure_lazy_stub(scope, &key, def.as_deref()));
+    let stub =
+        lazy_stub_match(&spec).and_then(|(key, def)| ensure_lazy_stub(scope, &key, def.as_deref()));
     if let Some(ns) = stub {
         resolver.resolve(scope, ns);
         return Some(promise);

@@ -105,7 +105,9 @@ fn install_function_source(scope: &mut v8::PinScope, factory: v8::Local<v8::Valu
         .data(original)
         .build(scope)?;
     function.set_name(key);
-    prototype.set(scope, key.into(), function.into()).and_then(|set| set.then_some(()))
+    prototype
+        .set(scope, key.into(), function.into())
+        .and_then(|set| set.then_some(()))
 }
 
 fn function_source(

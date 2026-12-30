@@ -2600,7 +2600,12 @@ fn inline_dependencies(value: &serde_json::Value, inline: &mut std::collections:
     if value.as_bool() == Some(true) {
         inline.insert("*".to_string());
     } else if let Some(entries) = value.as_array() {
-        inline.extend(entries.iter().filter_map(serde_json::Value::as_str).map(String::from));
+        inline.extend(
+            entries
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .map(String::from),
+        );
     }
 }
 

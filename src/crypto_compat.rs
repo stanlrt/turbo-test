@@ -312,7 +312,12 @@ fn validate_scrypt_params(keylen: usize, n: usize, r: usize, p: usize) -> Result
     Ok(())
 }
 
-fn scrypt_buffer_sizes(n: usize, r: usize, p: usize, maxmem: usize) -> Result<(usize, usize), String> {
+fn scrypt_buffer_sizes(
+    n: usize,
+    r: usize,
+    p: usize,
+    maxmem: usize,
+) -> Result<(usize, usize), String> {
     let block_bytes = r
         .checked_mul(128)
         .ok_or_else(|| "Invalid scrypt params".to_owned())?;

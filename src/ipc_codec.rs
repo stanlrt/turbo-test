@@ -61,7 +61,10 @@ fn copy_buffer<'s>(
     for (cell, byte) in store.iter().zip(data) {
         cell.set(*byte);
     }
-    Some(v8::ArrayBuffer::with_backing_store(scope, &store.make_shared()))
+    Some(v8::ArrayBuffer::with_backing_store(
+        scope,
+        &store.make_shared(),
+    ))
 }
 
 struct Reader(Buffers);

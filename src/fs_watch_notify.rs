@@ -200,7 +200,9 @@ pub fn open(path: &Path, _given: &str, recursive: bool) -> io::Result<i64> {
 }
 
 fn release_path(table: &mut Table, handle: &Target) {
-    let Some(counts) = table.watched.get_mut(&handle.path) else { return };
+    let Some(counts) = table.watched.get_mut(&handle.path) else {
+        return;
+    };
     if handle.recursive {
         counts.1 = counts.1.saturating_sub(1);
     } else {
