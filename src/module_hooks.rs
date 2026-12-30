@@ -129,8 +129,7 @@ fn ask(
         Request::Require => ("require", undefined),
     };
     let global = scope.get_current_context().global(scope);
-    let name = v8::String::new(scope, "__ttHookRequest")?;
-    let run = v8::Local::<v8::Function>::try_from(global.get(scope, name.into())?).ok()?;
+    let run = runtime_function(scope, global, "__ttHookRequest")?;
     let args = [
         v8::String::new(scope, spec)?.into(),
         v8::String::new(scope, parent)?.into(),

@@ -552,6 +552,19 @@ impl<'a> EmitState<'a, '_> {
         *expr = self.build_import_meta(m.span);
         true
     }
+
+    fn rewrite_dynamic_import(&mut self, expr: &mut Expression<'a>) {
+        let taken = std::mem::replace(expr, self.ast.expression_boolean_literal(SPAN, false));
+        let Expression::ImportExpression(imp) = taken else {
+            unreachable!()
+        };
+        let mut imp = imp.unbox();
+        self.visit_expression(&mut imp.source);
+        if let Some(options) = &mut imp.options {
+            self.visit_expression(options);
+        }
+        *expr = self.lower_dynamic_import(imp.source, imp.options);
+    }
 }
 
 impl<'a> VisitMut<'a> for EmitState<'a, '_> {
@@ -566,27 +579,13 @@ impl<'a> VisitMut<'a> for EmitState<'a, '_> {
         if self.rewrite_import_meta(expr) {
             return;
         }
-        // The host's dynamic module loader handles top-level await and mock registration.
-        // In a bundle the script is not the module's own, so the import names the module.
-        if self.resolve.is_none() && matches!(expr, Expression::ImportExpression(_)) {
+        // Only a bundled script needs its dynamic imports lowered. In a module
+        // the host loader handles top-level await and mock registration.
+        if self.resolve.is_some() && matches!(expr, Expression::ImportExpression(_)) {
+            self.rewrite_dynamic_import(expr);
+        } else {
             walk_mut::walk_expression(self, expr);
-            return;
         }
-        if matches!(expr, Expression::ImportExpression(_)) {
-            // take the node out, rewrite its (recursively-visited) source into a require chain.
-            let taken = std::mem::replace(expr, self.ast.expression_boolean_literal(SPAN, false));
-            let Expression::ImportExpression(imp) = taken else {
-                unreachable!()
-            };
-            let mut imp = imp.unbox();
-            self.visit_expression(&mut imp.source);
-            if let Some(options) = &mut imp.options {
-                self.visit_expression(options);
-            }
-            *expr = self.lower_dynamic_import(imp.source, imp.options);
-            return;
-        }
-        walk_mut::walk_expression(self, expr);
     }
 
     /// Assignment / update targets (`module = 2`, `exports++`, `[exports] = …`) of a renamed

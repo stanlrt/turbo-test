@@ -504,43 +504,38 @@ fn shard_weight(path: &Path) -> u64 {
 /// Sharding: deterministic LPT partition by estimated file weight (spec §M6).
 /// Falls back to `k % n` when files have equal weight; an out-of-range `i/n` keeps every file.
 pub fn apply_shard(files: Vec<PathBuf>, shard: Option<(usize, usize)>) -> Vec<PathBuf> {
-    if let Some((i, n)) = shard {
-        if n >= 1 && i >= 1 && i <= n {
-            if n == 1 {
-                return files;
-            }
-            let target = i - 1;
-            let mut weighted: Vec<(usize, u64)> = files
-                .iter()
-                .enumerate()
-                .map(|(idx, p)| (idx, shard_weight(p)))
-                .collect();
-            weighted.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let Some((i, n)) = shard.filter(|&(i, n)| n > 1 && (1..=n).contains(&i)) else {
+        return files;
+    };
+    let target = i - 1;
+    let mut weighted: Vec<(usize, u64)> = files
+        .iter()
+        .enumerate()
+        .map(|(idx, p)| (idx, shard_weight(p)))
+        .collect();
+    weighted.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
-            let mut loads = vec![0u64; n];
-            let mut keep = vec![false; files.len()];
-            for (idx, weight) in weighted {
-                let bucket = loads
-                    .iter()
-                    .enumerate()
-                    .min_by_key(|&(_, &load)| load)
-                    .map(|(b, _)| b)
-                    .unwrap_or(0);
-                loads[bucket] = loads[bucket].saturating_add(weight);
-                if bucket == target {
-                    keep[idx] = true;
-                }
-            }
-
-            return files
-                .into_iter()
-                .enumerate()
-                .filter(|(idx, _)| keep[*idx])
-                .map(|(_, f)| f)
-                .collect();
+    let mut loads = vec![0u64; n];
+    let mut keep = vec![false; files.len()];
+    for (idx, weight) in weighted {
+        let bucket = loads
+            .iter()
+            .enumerate()
+            .min_by_key(|&(_, &load)| load)
+            .map(|(b, _)| b)
+            .unwrap_or(0);
+        loads[bucket] = loads[bucket].saturating_add(weight);
+        if bucket == target {
+            keep[idx] = true;
         }
     }
+
     files
+        .into_iter()
+        .enumerate()
+        .filter(|(idx, _)| keep[*idx])
+        .map(|(_, f)| f)
+        .collect()
 }
 
 /// Where the per-file duration history lives (`<tmp>/turbo-test-cache/durations.tsv`).
@@ -2489,6 +2484,20 @@ pub fn run(mut opts: Options) -> i32 {
     code.max(list.map_or(0, |list| list.write()))
 }
 
+fn configure_reporters(opts: &Options) -> (Option<crate::human::Kind>, crate::colors::Colors) {
+    // An artifact printed to stdout must be the ONLY thing there: test console output goes to
+    // stderr then (like the summary line below).
+    let artifact_on_stdout = opts.reporter.is_artifact() && opts.output_file.is_none();
+    runner::CONSOLE_TO_STDERR.store(artifact_on_stdout, Ordering::Relaxed);
+    // vitest's human reporters (turbo-test#94) unless TURBO_LEGACY_REPORTER keeps turbo-test's
+    // compact PASS / FAIL lines; without --reporter an AI agent gets vitest's agent reporter.
+    // They, and junit (vitest), print each task's console output with its task, and failure
+    // frames named in the original source (the test file's transform map, location.rs)
+    let human = human_kind(opts.reporter, opts.reporter_explicit);
+    let colors = reporter_env(opts.reporter, human.is_some());
+    (human, colors)
+}
+
 fn run_prepared(opts: Options, list: Option<&mut crate::deps_json::Report>) -> i32 {
     if let Some(code) = apply_cli_prelude(&opts) {
         return code;
@@ -2511,16 +2520,7 @@ fn run_prepared(opts: Options, list: Option<&mut crate::deps_json::Report>) -> i
     );
     crate::vite_host::warm_pool(jobs, files.len());
     crate::jos_run::begin(&files, opts.shard);
-    // An artifact printed to stdout must be the ONLY thing there: test console output goes to
-    // stderr then (like the summary line below).
-    let artifact_on_stdout = opts.reporter.is_artifact() && opts.output_file.is_none();
-    runner::CONSOLE_TO_STDERR.store(artifact_on_stdout, Ordering::Relaxed);
-    // vitest's human reporters (turbo-test#94) unless TURBO_LEGACY_REPORTER keeps turbo-test's
-    // compact PASS / FAIL lines; without --reporter an AI agent gets vitest's agent reporter.
-    // They, and junit (vitest), print each task's console output with its task, and failure
-    // frames named in the original source (the test file's transform map, location.rs)
-    let human = human_kind(opts.reporter, opts.reporter_explicit);
-    let colors = reporter_env(opts.reporter, human.is_some());
+    let (human, colors) = configure_reporters(&opts);
 
     runner::plan_worker_parallelism(jobs, opts.jobs);
     runner::plan_window_snapshot(&files);
@@ -2599,6 +2599,15 @@ fn run_prepared(opts: Options, list: Option<&mut crate::deps_json::Report>) -> i
     code
 }
 
+fn capture_project_configs() {
+    if let Some(resolved) = crate::resolved_config::active() {
+        resolved.capture_configs();
+        if resolved.global_setup {
+            crate::deps_json::incomplete(GLOBAL_SCRIPT);
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn execute_project(
     opts: &Options,
@@ -2620,12 +2629,7 @@ fn execute_project(
     if let Some(code) = run_jest_global_script(&mut globals, "globalSetup") {
         return Err(code);
     }
-    if let Some(resolved) = crate::resolved_config::active() {
-        resolved.capture_configs();
-        if resolved.global_setup {
-            crate::deps_json::incomplete(GLOBAL_SCRIPT);
-        }
-    }
+    capture_project_configs();
     if let Err(error) = crate::vite_host::global_setup(files) {
         write_stderr(&format!("turbo-test: {error}\n"));
         let _ = crate::vite_host::global_teardown();
@@ -3042,6 +3046,11 @@ fn reporter_env(reporter: Reporter, human: bool) -> crate::colors::Colors {
     if colors.on {
         std::env::set_var("TURBO_COLORS", "1");
     }
+    configure_runtime_capture(reporter, human);
+    colors
+}
+
+fn configure_runtime_capture(reporter: Reporter, human: bool) {
     if human
         || matches!(
             reporter,
@@ -3059,7 +3068,6 @@ fn reporter_env(reporter: Reporter, human: bool) -> crate::colors::Colors {
         // the source lines in `failureMessages`
         std::env::set_var("TURBO_ERROR_FRAMES", "1");
     }
-    colors
 }
 
 #[cfg(all(test, unix))]

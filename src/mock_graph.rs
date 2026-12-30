@@ -36,8 +36,7 @@ pub(super) fn mocks_below(spec: &str, dir: &Path) -> Vec<PathBuf> {
     let mut seen = HashSet::new();
     let mut open: Vec<PathBuf> = resolve_id(spec, dir).into_iter().collect();
     while let Some(file) = open.pop() {
-        // (what a loaded module imports is loaded: it waits for nothing more)
-        if !seen.insert(file.clone()) || !is_followed(&file) || is_loaded(&file) {
+        if !visit_imports(&mut seen, &file) {
             continue;
         }
         let dir = file.parent().unwrap_or(Path::new("."));
@@ -54,6 +53,11 @@ pub(super) fn mocks_below(spec: &str, dir: &Path) -> Vec<PathBuf> {
         }
     }
     found
+}
+
+/// A loaded module's imports are already loaded, so it waits for nothing more.
+fn visit_imports(seen: &mut HashSet<PathBuf>, file: &Path) -> bool {
+    seen.insert(file.to_path_buf()) && is_followed(file) && !is_loaded(file)
 }
 
 /// Whether an `import()` of `abs` can have mocks to wait for: some are being made, and the module is

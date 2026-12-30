@@ -114,6 +114,12 @@ fn is_runtime_frame(line: &str) -> bool {
     })
 }
 
+fn split_position(location: &str) -> Option<(&str, &str, &str)> {
+    let (file_line, column) = location.rsplit_once(':')?;
+    let (file, line) = file_line.rsplit_once(':')?;
+    Some((file, line, column))
+}
+
 /// A stack line whose position `resolve` knows, with the source's.
 fn source_line(
     line: &str,
@@ -121,8 +127,7 @@ fn source_line(
 ) -> Option<String> {
     let rest = line.trim_start().strip_prefix("at ")?;
     let (_, location) = method_and_location(rest);
-    let (file_line, column) = location.rsplit_once(':')?;
-    let (file, at) = file_line.rsplit_once(':')?;
+    let (file, at, column) = split_position(location)?;
     let script = file.strip_prefix("file://").unwrap_or(file);
     let (new_line, new_column) = resolve(script, at.parse().ok()?, column.parse().ok()?)?;
     let start = line.rfind(location)?;
@@ -137,8 +142,7 @@ fn source_line(
 fn parse_frame(rest: &str) -> Option<Frame> {
     let (method, loc) = method_and_location(rest);
     let loc = loc.strip_prefix("file://").unwrap_or(loc);
-    let (file_line, col) = loc.rsplit_once(':')?;
-    let (file, line) = file_line.rsplit_once(':')?;
+    let (file, line, col) = split_position(loc)?;
     if !file.starts_with('/') || ignored(file) {
         return None;
     }

@@ -65,6 +65,15 @@ pub(super) fn import<'s>(
     if !waits_below(abs) {
         return None;
     }
+    let wait = load_promise(scope, abs, referrer)?;
+    import_after(scope, wait, referrer, abs, [false, true])
+}
+
+fn load_promise<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    abs: &Path,
+    referrer: &str,
+) -> Option<v8::Local<'s, v8::Promise>> {
     let call = format!(
         "globalThis.__ttLoadAsync({}, {})",
         js_string_literal(&abs.to_string_lossy()),
@@ -72,8 +81,7 @@ pub(super) fn import<'s>(
     );
     let code = v8::String::new(scope, &call)?;
     let wait = v8::Script::compile(scope, code, None)?.run(scope)?;
-    let wait = v8::Local::<v8::Promise>::try_from(wait).ok()?;
-    import_after(scope, wait, referrer, abs, [false, true])
+    v8::Local::<v8::Promise>::try_from(wait).ok()
 }
 
 /// `__ttAsyncNeed(dir, spec)`: the file that a lowered `import()`, a `require`, needs loaded before,
@@ -283,6 +291,13 @@ fn path_argument(
     args.get(index).to_rust_string_lossy(scope).into()
 }
 
+fn should_visit(load: &Load, file: &Path, seen: &mut HashSet<PathBuf>) -> bool {
+    !load.above.iter().any(|path| path == file)
+        && seen.insert(file.to_path_buf())
+        && is_candidate(file)
+        && !is_registered(file)
+}
+
 /// Loads what `file` imports, then `file`. `None` when an exception is thrown.
 fn visit(
     scope: &mut v8::PinScope,
@@ -291,17 +306,11 @@ fn visit(
     stack: &mut Vec<PathBuf>,
     seen: &mut HashSet<PathBuf>,
 ) -> Option<Step> {
-    let passed = load.above.iter().any(|path| path == file) || !seen.insert(file.to_path_buf());
-    if passed || !is_candidate(file) || is_registered(file) {
+    if !should_visit(load, file, seen) {
         return Some(Step::Done);
     }
     if let Some(other) = held_by(scope, load.id, file)? {
-        // two loads that meet in a ring: the one that would wait for itself goes on with what is there
-        return Some(if waits_for(other, load.id) {
-            Step::Done
-        } else {
-            Step::Wait(other)
-        });
+        return Some(wait_step(load.id, other));
     }
     stack.push(file.to_path_buf());
     for import in targets(file, &jest_esm_mocks::direct_dependencies(&file_of(file))) {
@@ -313,6 +322,16 @@ fn visit(
     let step = start(scope, load, stack);
     stack.pop();
     step
+}
+
+/// A cycle must not wait on itself. The load closing the cycle uses the
+/// exports already declared by the other load.
+fn wait_step(current: u64, other: u64) -> Step {
+    if waits_for(other, current) {
+        Step::Done
+    } else {
+        Step::Wait(other)
+    }
 }
 
 /// The other load that has `file`; throws the error of one that failed.
@@ -388,8 +407,7 @@ fn declare_exports(
         names.set_index(scope, index, name.into());
     }
     let global = scope.get_current_context().global(scope);
-    let key = v8::String::new(scope, "__ttDeclareExports")?;
-    let declare = v8::Local::<v8::Function>::try_from(global.get(scope, key.into())?).ok()?;
+    let declare = runtime_function(scope, global, "__ttDeclareExports")?;
     declare.call(scope, global.into(), &[module.into(), names.into()])?;
     Some(())
 }

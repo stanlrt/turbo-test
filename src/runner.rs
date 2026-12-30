@@ -7543,6 +7543,15 @@ fn is_thenable(scope: &mut v8::PinScope, val: v8::Local<v8::Value>) -> bool {
 
 // ---- CommonJS -------------------------------------------------------------
 
+fn runtime_function<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    global: v8::Local<v8::Object>,
+    name: &str,
+) -> Option<v8::Local<'s, v8::Function>> {
+    let key = v8::String::new(scope, name)?;
+    v8::Local::<v8::Function>::try_from(global.get(scope, key.into())?).ok()
+}
+
 /// V8 bytecode (code) cache for compiled CJS module wrappers. A fresh isolate per test file
 /// otherwise re-parses+re-compiles every required module (incl. node_modules barrels) from
 /// scratch. V8 can serialize a script's compiled bytecode; we persist it keyed by the exact
