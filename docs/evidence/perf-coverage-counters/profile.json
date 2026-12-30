@@ -1,14 +1,14 @@
 {
-  "head": "98a846e7b98bf1e25bd429bec8f38bc324ec0ff2",
-  "build_id": "3644df30d92dda49",
+  "head": "f12c6a1a845e6d989036b7f378f074519606bd9e",
+  "build_id": "155230013ce214b5",
   "patched_lock_sha256": "623887b83df02272ecef11360e414bf84feb94aa98436f0551bd59f48b848af5",
   "runs": {
-    "release": 52842881815,
-    "lint": 52842887447,
-    "probe": 52845069288,
-    "measure": 52845075303,
-    "compare": 52845063345,
-    "trace": 52846559200
+    "release": 52848038207,
+    "lint": 52848044104,
+    "probe": 52850126369,
+    "compare": 52850121387,
+    "measure": 52850115710,
+    "trace": 52851482201
   },
   "control": "fork-v0.8.11-14",
   "target": "x86_64-unknown-linux-gnu",
@@ -19,10 +19,10 @@
   "jobs": {
     "probe": 2,
     "measure": 2,
-    "compare": 1
+    "compare": 2
   },
   "workload_revision": "a35b5c0096a3c41d8c0b9d0997a8b705b69cc0df",
-  "workflow_revision": "915b7dfdcffd82e0ccd5260907ad89d2c11f1cfa",
+  "workflow_revision": "8a55b54bd6ecedf9b56c303dfa9a3f4213003e6b",
   "units": {
     "wall": "s",
     "user": "s",
@@ -43,18 +43,7 @@
       },
       "machines": {
         "probe": {
-          "id": 163588162296,
-          "image": "ubuntu-latest",
-          "conclusion": "success",
-          "cpus": 2,
-          "model": "AMD EPYC 9V74 80-Core Processor",
-          "memory_mib": 7931,
-          "node": "v24.24.0",
-          "bun": "1.4.2",
-          "release_head": "98a846e7b98bf1e25bd429bec8f38bc324ec0ff2"
-        },
-        "measure": {
-          "id": 163588183016,
+          "id": 163605409120,
           "image": "ubuntu-latest",
           "conclusion": "success",
           "cpus": 2,
@@ -62,10 +51,21 @@
           "memory_mib": 7931,
           "node": "v24.24.0",
           "bun": "1.4.2",
-          "release_head": "98a846e7b98bf1e25bd429bec8f38bc324ec0ff2"
+          "release_head": "f12c6a1a845e6d989036b7f378f074519606bd9e"
+        },
+        "measure": {
+          "id": 163605373315,
+          "image": "ubuntu-latest",
+          "conclusion": "success",
+          "cpus": 2,
+          "model": "Intel(R) Xeon(R) 6975P-C",
+          "memory_mib": 7775,
+          "node": "v24.24.0",
+          "bun": "1.4.2",
+          "release_head": "f12c6a1a845e6d989036b7f378f074519606bd9e"
         },
         "compare": {
-          "id": 163588150792,
+          "id": 163605391728,
           "image": "ubuntu-latest",
           "conclusion": "success",
           "cpus": 2,
@@ -73,151 +73,151 @@
           "memory_mib": 7931,
           "node": "v24.24.0",
           "bun": "1.4.2",
-          "release_head": "98a846e7b98bf1e25bd429bec8f38bc324ec0ff2"
+          "release_head": "f12c6a1a845e6d989036b7f378f074519606bd9e"
         }
       },
       "timing": {
         "all_invocations": [
           {
             "label": "warm-none",
-            "wall": 53.6,
-            "user": 87.82,
-            "sys": 7.18,
-            "rss": 1295560,
-            "load": "0.83 0.25 0.09 1/230 2279",
+            "wall": 57.99,
+            "user": 101.06,
+            "sys": 4.38,
+            "rss": 1294008,
+            "load": "0.80 0.30 0.12 5/268 2570",
             "exit": 0,
             "passed": 2675,
             "failed": 0
           },
           {
             "label": "warm-new",
-            "wall": 54.11,
-            "user": 91.95,
-            "sys": 7.74,
-            "rss": 1305428,
-            "load": "2.68 0.84 0.30 3/230 2517",
+            "wall": 58.19,
+            "user": 104.93,
+            "sys": 5.03,
+            "rss": 1308068,
+            "load": "2.74 0.95 0.35 2/268 2805",
             "exit": 0,
             "passed": 2675,
             "failed": 0
           },
           {
             "label": "none1",
-            "wall": 42.15,
-            "user": 77.77,
-            "sys": 3.27,
-            "rss": 1316688,
-            "load": "3.18 1.30 0.49 3/229 2824",
+            "wall": 48.41,
+            "user": 91.86,
+            "sys": 2.49,
+            "rss": 1258604,
+            "load": "3.54 1.49 0.58 4/268 3044",
             "exit": 0,
             "passed": 2675,
             "failed": 0
           },
           {
             "label": "new1",
-            "wall": 44.96,
-            "user": 81.88,
-            "sys": 4.17,
-            "rss": 1344876,
-            "load": "3.17 1.54 0.61 4/231 2904",
+            "wall": 51.08,
+            "user": 95.87,
+            "sys": 2.95,
+            "rss": 1298116,
+            "load": "3.79 1.88 0.76 2/262 3097",
             "exit": 0,
             "passed": 2675,
             "failed": 0
           },
           {
             "label": "new2",
-            "wall": 45.3,
-            "user": 82.81,
-            "sys": 3.98,
-            "rss": 1348772,
-            "load": "2.88 1.69 0.70 3/223 2962",
+            "wall": 50.81,
+            "user": 95.42,
+            "sys": 2.99,
+            "rss": 1333656,
+            "load": "4.05 2.23 0.94 2/263 3152",
             "exit": 0,
             "passed": 2675,
             "failed": 0
           },
           {
             "label": "none2",
-            "wall": 41.58,
-            "user": 77.28,
-            "sys": 3.1,
-            "rss": 1304416,
-            "load": "2.92 1.87 0.81 2/224 3011",
+            "wall": 48.64,
+            "user": 92.37,
+            "sys": 2.52,
+            "rss": 1272720,
+            "load": "4.04 2.51 1.10 2/262 3197",
             "exit": 0,
             "passed": 2675,
             "failed": 0
           },
           {
             "label": "new3",
-            "wall": 46.67,
-            "user": 82.04,
-            "sys": 3.99,
-            "rss": 1268392,
-            "load": "3.90 2.28 1.00 5/225 3062",
+            "wall": 51.4,
+            "user": 96.61,
+            "sys": 3.01,
+            "rss": 1318332,
+            "load": "3.78 2.68 1.23 5/262 3248",
             "exit": 0,
             "passed": 2675,
             "failed": 0
           },
           {
             "label": "none3",
-            "wall": 42.6,
-            "user": 79.07,
-            "sys": 3.2,
-            "rss": 1283084,
-            "load": "3.79 2.48 1.13 1/224 3112",
+            "wall": 49.25,
+            "user": 93.4,
+            "sys": 2.65,
+            "rss": 1299620,
+            "load": "4.14 2.96 1.41 1/261 3296",
             "exit": 0,
             "passed": 2675,
             "failed": 0
           },
           {
             "label": "none4",
-            "wall": 41.84,
-            "user": 77.6,
-            "sys": 3.31,
-            "rss": 1309236,
-            "load": "3.41 2.55 1.22 1/227 3163",
+            "wall": 51.75,
+            "user": 93.88,
+            "sys": 2.72,
+            "rss": 1319164,
+            "load": "3.93 3.10 1.54 1/260 3347",
             "exit": 0,
             "passed": 2675,
             "failed": 0
           },
           {
             "label": "new4",
-            "wall": 45.03,
-            "user": 82.16,
-            "sys": 4.05,
-            "rss": 1288224,
-            "load": "3.11 2.59 1.29 2/223 3211",
+            "wall": 52.64,
+            "user": 98.9,
+            "sys": 3.02,
+            "rss": 1298984,
+            "load": "4.20 3.33 1.70 3/262 3400",
             "exit": 0,
             "passed": 2675,
             "failed": 0
           }
         ],
         "pair_overhead_pct": [
-          6.6667,
-          8.9466,
-          9.554,
-          7.6243
+          5.5154,
+          4.4613,
+          4.3655,
+          1.7198
         ],
-        "mean_overhead_pct": 8.1979,
-        "sum_overhead_pct": 8.2,
-        "mean_off_seconds": 42.0425,
-        "mean_on_seconds": 45.49
+        "mean_overhead_pct": 4.0155,
+        "sum_overhead_pct": 3.9788,
+        "mean_off_seconds": 49.5125,
+        "mean_on_seconds": 51.4825
       },
       "diagnostic": {
         "old": {
           "vite.compile": {
-            "calls": 59089,
-            "milliseconds": 3012.2,
-            "reported_MB": 326.76
+            "calls": 59129,
+            "milliseconds": 2580.0,
+            "reported_MB": 327.05
           },
           "vite.code_cache_hit": {
-            "calls": 23979,
+            "calls": 23993,
             "milliseconds": 0.0
           },
           "vite.code_cache_miss": {
-            "calls": 637,
+            "calls": 642,
             "milliseconds": 0.0
           },
           "runner.isolate_new": {
             "calls": 79,
-            "milliseconds": 1141.8
+            "milliseconds": 976.0
           },
           "runner.reuse_teardown": {
             "calls": 11,
@@ -225,37 +225,37 @@
           },
           "runner.collector_take": {
             "calls": 208,
-            "milliseconds": 5275.2,
-            "reported_MB": 166.6
+            "milliseconds": 4869.7,
+            "reported_MB": 166.42
           },
           "jos.record_coverage": {
             "calls": 208,
-            "milliseconds": 466.0,
-            "reported_MB": 199.52
+            "milliseconds": 352.3,
+            "reported_MB": 199.37
           },
           "jos.finish": {
             "calls": 1,
-            "milliseconds": 1075.8,
+            "milliseconds": 973.4,
             "reported_MB": 1.57
           }
         },
         "new": {
           "vite.compile": {
-            "calls": 58630,
-            "milliseconds": 2471.4,
-            "reported_MB": 354.3
+            "calls": 58661,
+            "milliseconds": 2376.3,
+            "reported_MB": 354.46
           },
           "vite.code_cache_hit": {
-            "calls": 55717,
+            "calls": 55756,
             "milliseconds": 0.0
           },
           "vite.code_cache_miss": {
-            "calls": 2913,
+            "calls": 2905,
             "milliseconds": 0.0
           },
           "runner.isolate_new": {
             "calls": 78,
-            "milliseconds": 1081.5
+            "milliseconds": 922.4
           },
           "runner.reuse_teardown": {
             "calls": 10,
@@ -263,12 +263,12 @@
           },
           "jos.record_coverage": {
             "calls": 208,
-            "milliseconds": 249.1,
-            "reported_MB": 30.84
+            "milliseconds": 240.0,
+            "reported_MB": 30.83
           },
           "jos.finish": {
             "calls": 1,
-            "milliseconds": 933.9,
+            "milliseconds": 928.1,
             "reported_MB": 1.57
           },
           "runner.collector_take": {
@@ -282,23 +282,23 @@
         "functions": 13792,
         "arms": 13723,
         "first": {
-          "changed": 620,
+          "changed": 782,
           "lost": 23,
-          "gained": 38
+          "gained": 3
         },
         "repeat": {
-          "changed": 603,
-          "lost": 23,
+          "changed": 753,
+          "lost": 25,
           "gained": 8
         },
         "old_vs_old": {
-          "changed": 215,
+          "changed": 565,
           "lost": 5,
           "gained": 0
         },
         "new_vs_new": {
-          "changed": 120,
-          "lost": 35,
+          "changed": 259,
+          "lost": 2,
           "gained": 0
         }
       }
@@ -315,7 +315,7 @@
       },
       "machines": {
         "probe": {
-          "id": 163588161759,
+          "id": 163605408666,
           "image": "ubuntu-latest",
           "conclusion": "success",
           "cpus": 2,
@@ -323,164 +323,164 @@
           "memory_mib": 7931,
           "node": "v24.24.0",
           "bun": "1.4.2",
-          "release_head": "98a846e7b98bf1e25bd429bec8f38bc324ec0ff2"
+          "release_head": "f12c6a1a845e6d989036b7f378f074519606bd9e"
         },
         "measure": {
-          "id": 163588182416,
+          "id": 163605373315,
           "image": "ubuntu-latest",
           "conclusion": "success",
           "cpus": 2,
-          "model": "AMD EPYC 7763 64-Core Processor",
-          "memory_mib": 7931,
+          "model": "Intel(R) Xeon(R) 6975P-C",
+          "memory_mib": 7775,
           "node": "v24.24.0",
           "bun": "1.4.2",
-          "release_head": "98a846e7b98bf1e25bd429bec8f38bc324ec0ff2"
+          "release_head": "f12c6a1a845e6d989036b7f378f074519606bd9e"
         },
         "compare": {
-          "id": 163588150372,
+          "id": 163605391365,
           "image": "ubuntu-latest",
           "conclusion": "success",
           "cpus": 2,
-          "model": "INTEL(R) XEON(R) PLATINUM 8573C",
-          "memory_mib": 7930,
+          "model": "AMD EPYC 9V74 80-Core Processor",
+          "memory_mib": 7935,
           "node": "v24.24.0",
           "bun": "1.4.2",
-          "release_head": "98a846e7b98bf1e25bd429bec8f38bc324ec0ff2"
+          "release_head": "f12c6a1a845e6d989036b7f378f074519606bd9e"
         }
       },
       "timing": {
         "all_invocations": [
           {
             "label": "warm-none",
-            "wall": 40.57,
-            "user": 68.04,
-            "sys": 3.28,
-            "rss": 1555888,
-            "load": "1.58 0.51 0.18 3/240 2372",
+            "wall": 25.26,
+            "user": 46.63,
+            "sys": 1.62,
+            "rss": 1447924,
+            "load": "4.16 3.45 1.85 1/263 3549",
             "exit": 0,
             "passed": 1790,
             "failed": 0
           },
           {
             "label": "warm-new",
-            "wall": 39.84,
-            "user": 70.42,
-            "sys": 3.39,
-            "rss": 1452492,
-            "load": "2.43 0.89 0.32 3/238 2470",
+            "wall": 26.23,
+            "user": 48.22,
+            "sys": 1.8,
+            "rss": 1565412,
+            "load": "3.85 3.43 1.89 3/264 3643",
             "exit": 0,
             "passed": 1790,
             "failed": 0
           },
           {
             "label": "none1",
-            "wall": 35.02,
-            "user": 64.18,
-            "sys": 1.97,
-            "rss": 1373240,
-            "load": "2.47 1.09 0.42 4/238 2640",
+            "wall": 22.78,
+            "user": 43.03,
+            "sys": 1.12,
+            "rss": 1458536,
+            "load": "3.80 3.46 1.94 6/264 3739",
             "exit": 0,
             "passed": 1790,
             "failed": 0
           },
           {
             "label": "new1",
-            "wall": 36.02,
-            "user": 66.5,
-            "sys": 2.44,
-            "rss": 1475224,
-            "load": "2.64 1.27 0.50 1/237 2672",
+            "wall": 24.01,
+            "user": 44.93,
+            "sys": 1.31,
+            "rss": 1457872,
+            "load": "4.13 3.56 2.01 2/264 3773",
             "exit": 0,
             "passed": 1790,
             "failed": 0
           },
           {
             "label": "new2",
-            "wall": 36.63,
-            "user": 66.33,
-            "sys": 2.41,
-            "rss": 1437948,
-            "load": "2.86 1.48 0.60 6/238 2710",
+            "wall": 23.95,
+            "user": 44.77,
+            "sys": 1.41,
+            "rss": 1506272,
+            "load": "3.59 3.48 2.02 2/264 3801",
             "exit": 0,
             "passed": 1790,
             "failed": 0
           },
           {
             "label": "none2",
-            "wall": 34.37,
-            "user": 64.01,
-            "sys": 1.98,
-            "rss": 1389164,
-            "load": "2.93 1.69 0.71 4/238 2744",
+            "wall": 22.8,
+            "user": 42.97,
+            "sys": 1.16,
+            "rss": 1443292,
+            "load": "3.27 3.41 2.04 3/266 3834",
             "exit": 0,
             "passed": 1790,
             "failed": 0
           },
           {
             "label": "new3",
-            "wall": 37.64,
-            "user": 67.67,
-            "sys": 2.34,
-            "rss": 1477120,
-            "load": "3.07 1.84 0.80 1/237 2778",
+            "wall": 24.39,
+            "user": 45.49,
+            "sys": 1.39,
+            "rss": 1467340,
+            "load": "3.67 3.50 2.10 2/263 3862",
             "exit": 0,
             "passed": 1790,
             "failed": 0
           },
           {
             "label": "none3",
-            "wall": 34.95,
-            "user": 63.56,
-            "sys": 2.1,
-            "rss": 1415344,
-            "load": "3.88 2.22 0.97 5/240 2840",
+            "wall": 23.0,
+            "user": 43.3,
+            "sys": 1.22,
+            "rss": 1502280,
+            "load": "3.35 3.42 2.11 4/263 3892",
             "exit": 0,
             "passed": 1790,
             "failed": 0
           },
           {
             "label": "none4",
-            "wall": 33.97,
-            "user": 63.38,
-            "sys": 2.04,
-            "rss": 1444104,
-            "load": "3.28 2.26 1.03 1/233 2882",
+            "wall": 22.71,
+            "user": 42.78,
+            "sys": 1.17,
+            "rss": 1541788,
+            "load": "2.83 3.29 2.10 1/265 3925",
             "exit": 0,
             "passed": 1790,
             "failed": 0
           },
           {
             "label": "new4",
-            "wall": 36.75,
-            "user": 66.62,
-            "sys": 2.38,
-            "rss": 1440280,
-            "load": "3.41 2.42 1.13 1/230 2914",
+            "wall": 24.1,
+            "user": 44.9,
+            "sys": 1.42,
+            "rss": 1593796,
+            "load": "2.80 3.26 2.11 2/263 3955",
             "exit": 0,
             "passed": 1790,
             "failed": 0
           }
         ],
         "pair_overhead_pct": [
-          2.8555,
-          6.5755,
-          7.6967,
-          8.1837
+          5.3995,
+          5.0439,
+          6.0435,
+          6.1207
         ],
-        "mean_overhead_pct": 6.3279,
-        "sum_overhead_pct": 6.3119,
-        "mean_off_seconds": 34.5775,
-        "mean_on_seconds": 36.76
+        "mean_overhead_pct": 5.6519,
+        "sum_overhead_pct": 5.6523,
+        "mean_off_seconds": 22.8225,
+        "mean_on_seconds": 24.1125
       },
       "diagnostic": {
         "old": {
           "vite.compile": {
-            "calls": 2001,
-            "milliseconds": 270.6,
-            "reported_MB": 11.54
+            "calls": 1869,
+            "milliseconds": 236.9,
+            "reported_MB": 10.95
           },
           "vite.code_cache_hit": {
-            "calls": 690,
+            "calls": 656,
             "milliseconds": 0.0
           },
           "vite.code_cache_miss": {
@@ -489,7 +489,7 @@
           },
           "runner.isolate_new": {
             "calls": 10,
-            "milliseconds": 172.6
+            "milliseconds": 162.4
           },
           "runner.reuse_teardown": {
             "calls": 7,
@@ -497,37 +497,37 @@
           },
           "runner.collector_take": {
             "calls": 134,
-            "milliseconds": 3217.2,
-            "reported_MB": 41.73
+            "milliseconds": 3205.3,
+            "reported_MB": 41.66
           },
           "jos.record_coverage": {
             "calls": 134,
-            "milliseconds": 153.3,
-            "reported_MB": 46.59
+            "milliseconds": 140.4,
+            "reported_MB": 46.43
           },
           "jos.finish": {
             "calls": 1,
-            "milliseconds": 354.8,
+            "milliseconds": 419.8,
             "reported_MB": 0.86
           }
         },
         "new": {
           "vite.compile": {
-            "calls": 1932,
-            "milliseconds": 292.3,
-            "reported_MB": 12.1
+            "calls": 1998,
+            "milliseconds": 294.5,
+            "reported_MB": 12.58
           },
           "vite.code_cache_hit": {
-            "calls": 1148,
+            "calls": 1288,
             "milliseconds": 0.0
           },
           "vite.code_cache_miss": {
-            "calls": 777,
+            "calls": 703,
             "milliseconds": 0.0
           },
           "runner.isolate_new": {
             "calls": 10,
-            "milliseconds": 175.8
+            "milliseconds": 153.5
           },
           "runner.reuse_teardown": {
             "calls": 7,
@@ -535,17 +535,17 @@
           },
           "runner.collector_take": {
             "calls": 2,
-            "milliseconds": 27.5,
+            "milliseconds": 25.0,
             "reported_MB": 0.56
           },
           "jos.record_coverage": {
             "calls": 134,
-            "milliseconds": 74.3,
-            "reported_MB": 5.52
+            "milliseconds": 75.1,
+            "reported_MB": 5.58
           },
           "jos.finish": {
             "calls": 1,
-            "milliseconds": 311.7,
+            "milliseconds": 347.3,
             "reported_MB": 0.86
           }
         }
@@ -556,29 +556,29 @@
         "functions": 4607,
         "arms": 3596,
         "first": {
-          "changed": 475,
+          "changed": 674,
           "lost": 13,
           "gained": 0
         },
         "repeat": {
-          "changed": 579,
+          "changed": 654,
           "lost": 13,
           "gained": 0
         },
         "old_vs_old": {
-          "changed": 113,
+          "changed": 279,
           "lost": 0,
           "gained": 0
         },
         "new_vs_new": {
-          "changed": 128,
+          "changed": 482,
           "lost": 0,
           "gained": 0
         }
       }
     }
   },
-  "candidate_sha256": "51f24ae470324994001e0f1c15bb221add8db5b8bf071d9197fdbb5986d76032",
+  "candidate_sha256": "d2a62f25922d4af10dce88ab9e554cadcfab29f6c1fae0d4e7b983558ff4b328",
   "control_sha256": "f9e992fc8421d2487176dddb9e9c7e9a02ac1dd4be911e5ecdf88ec89f9194c9",
   "control_build_id": "3c765ff6a09725cc"
 }

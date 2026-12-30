@@ -4,18 +4,24 @@ This study compares a single ordinary Linux x64 release with coverage off and
 on. The limit is 15% additional wall time. The separate compatibility study
 compares that release with `fork-v0.8.11-14` using the same report generator.
 
+This capture includes the fix for an unbraced arm such as `if (ok) e?.close()`.
+The [earlier capture](https://github.com/stanlrt/turbo-test/tree/f12c6a1a845e6d989036b7f378f074519606bd9e/docs/evidence/perf-coverage-counters)
+measured `98a846e7` before that change. It used a separate runner per
+workload and one worker for the report comparison.
+
 ## Four warmed pairs
 
-Each workload ran in one GitHub Actions job on a fresh two-core runner.
-Both arms used two workers, the same executable, the same test inputs and the
-Vite loader. Only the covered arm wrote run units. Each arm had its own cache,
-warmed by one complete invocation. Duration history was reset before every
+Both workloads ran in GitHub Actions job `163605373315` on one two-core
+Intel Xeon 6975P-C runner. Both arms used two workers, the same executable,
+the same test inputs and the Vite loader. Only the covered arm wrote run
+units. Each arm had its own cache, warmed by one complete invocation.
+Duration history was reset before every
 invocation. Profiles were off. The order was off/on, on/off, on/off, off/on.
 
 | Suite | Files | Tests | Mean off (s) | Mean on (s) | Mean paired cost | Cost from summed times |
 |---|---:|---:|---:|---:|---:|---:|
-| web shard 1/3 | 205 | 2,675 | 42.042 | 45.490 | 8.20% | 8.20% |
-| design system | 134 | 1,790 | 34.578 | 36.760 | 6.33% | 6.31% |
+| web shard 1/3 | 205 | 2,675 | 49.5125 | 51.4825 | 4.02% | 3.98% |
+| design system | 134 | 1,790 | 22.8225 | 24.1125 | 5.65% | 5.65% |
 
 The paired cost is the arithmetic mean of `100 × (on / off − 1)` for each
 round. The last column uses the ratio of sums. The table below includes all
@@ -24,14 +30,14 @@ both warmups, pre-run load, process CPU time, maximum RSS and exit status.
 
 | Suite | Pair | Off (s) | On (s) | Cost | Off CPU (s) | On CPU (s) | Off peak (MiB) | On peak (MiB) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| web shard 1/3 | 1 | 42.15 | 44.96 | 6.67% | 81.04 | 86.05 | 1285.8 | 1313.4 |
-| web shard 1/3 | 2 | 41.58 | 45.30 | 8.95% | 80.38 | 86.79 | 1273.8 | 1317.2 |
-| web shard 1/3 | 3 | 42.60 | 46.67 | 9.55% | 82.27 | 86.03 | 1253.0 | 1238.7 |
-| web shard 1/3 | 4 | 41.84 | 45.03 | 7.62% | 80.91 | 86.21 | 1278.6 | 1258.0 |
-| design system | 1 | 35.02 | 36.02 | 2.86% | 66.15 | 68.94 | 1341.1 | 1440.6 |
-| design system | 2 | 34.37 | 36.63 | 6.58% | 65.99 | 68.74 | 1356.6 | 1404.2 |
-| design system | 3 | 34.95 | 37.64 | 7.70% | 65.66 | 70.01 | 1382.2 | 1442.5 |
-| design system | 4 | 33.97 | 36.75 | 8.18% | 65.42 | 69.00 | 1410.3 | 1406.5 |
+| web shard 1/3 | 1 | 48.41 | 51.08 | 5.52% | 94.35 | 98.82 | 1229.1 | 1267.7 |
+| web shard 1/3 | 2 | 48.64 | 50.81 | 4.46% | 94.89 | 98.41 | 1242.9 | 1302.4 |
+| web shard 1/3 | 3 | 49.25 | 51.40 | 4.37% | 96.05 | 99.62 | 1269.2 | 1287.4 |
+| web shard 1/3 | 4 | 51.75 | 52.64 | 1.72% | 96.60 | 101.92 | 1288.2 | 1268.5 |
+| design system | 1 | 22.78 | 24.01 | 5.40% | 44.15 | 46.24 | 1424.4 | 1423.7 |
+| design system | 2 | 22.80 | 23.95 | 5.04% | 44.13 | 46.18 | 1409.5 | 1471.0 |
+| design system | 3 | 23.00 | 24.39 | 6.04% | 44.52 | 46.88 | 1467.1 | 1432.9 |
+| design system | 4 | 22.71 | 24.10 | 6.12% | 43.95 | 46.32 | 1505.7 | 1556.4 |
 
 GNU `time` measured the runner and its child processes. CPU is user plus
 system time. Peak RSS is the largest resident set that GNU `time` reported.
@@ -48,10 +54,10 @@ These are counts of operations in the diagnostic run.
 
 | Suite | Collector | Inspector reads | File flushes | Vite compiles | Bytecode hits |
 |---|---|---:|---:|---:|---:|
-| web shard 1/3 | V8 precise | 208 | 208 | 59,089 | 23,979 |
-| web shard 1/3 | source counters | 0 | 208 | 58,630 | 55,717 |
-| design system | V8 precise | 134 | 134 | 2,001 | 690 |
-| design system | source counters | 2 | 134 | 1,932 | 1,148 |
+| web shard 1/3 | V8 precise | 208 | 208 | 59,129 | 23,993 |
+| web shard 1/3 | source counters | 0 | 208 | 58,661 | 55,756 |
+| design system | V8 precise | 134 | 134 | 1,869 | 656 |
+| design system | source counters | 2 | 134 | 1,998 | 1,288 |
 
 The remaining inspector reads come from the fallback for scripts with no
 counter plan. One test file can have multiple flushes after a retry. The
@@ -61,7 +67,7 @@ native stack samples. No profiled timings enter the four pairs.
 ## Reader compatibility
 
 A separate job per suite ran the pinned release, the candidate twice and the
-pinned release again, serially with one worker. The consumer checked all four
+pinned release again, each with two workers. The consumer checked all four
 units and generated the reports. Each arm had the same ordered test names
 within each file, outcomes, test-file bytes, task positions and normalized
 Vite manifests. For an uncovered transform, normalization accepts a root path
@@ -70,10 +76,10 @@ mappings must agree. All statement, function and branch map entries matched.
 
 | Suite | Source files | Statements | Functions | Branch arms | Different counts, first pair | Different counts, second pair |
 |---|---:|---:|---:|---:|---:|---:|
-| web shard 1/3 | 962 | 31,393 | 13,792 | 13,723 | 620 | 603 |
-| design system | 241 | 8,833 | 4,607 | 3,596 | 475 | 579 |
+| web shard 1/3 | 962 | 31,393 | 13,792 | 13,723 | 782 | 753 |
+| design system | 241 | 8,833 | 4,607 | 3,596 | 674 | 654 |
 
-The counts are not identical. A precise statement probe can show a skipped
+Counts differ at some sites. A statement probe can show a skipped
 statement where a wider V8 range has hits. Conversely a V8 zero range can
 extend beyond a skipped conditional `await` into executed statements. The
 two repetitions also expose varying invocation counts in tests using timers
@@ -81,38 +87,60 @@ and randomness. The private comparison retains every count change and the
 raw flushes. Only the web shard was selected here, so the web report is
 intentionally partial. The design system report covers the complete package.
 
-Across the two pairs, 1,247 distinct counters changed at least once. The
-private audit traced all 1,247 back to per-test ranges. In both pairs, 13
-design system and 23 web entries went from positive to zero. Examples include
-defaults with supplied values and statements after an early return or throw.
-On web, 38 counters went from zero to positive in the first pair and eight
-in the second. Three were common to both pairs. All three are statements
-after a skipped conditional `await`. Between repetitions, 35 candidate
-counters and five control counters went from positive to zero. No counters
-went from zero to positive within either collector.
+## Changes to hit status
 
-The test selector also queried every distinct mapped start of a statement,
-function, declaration, branch or arm. Its 72,666 lookups per run included
-locations with unchanged aggregate counts. All 28 file and offset pairs
-that an earlier implementation had overcredited inside skipped optional
-chains were absent in both candidate runs and both controls.
+Each cell below counts a change between zero and positive. Each pair uses
+the pinned V8 control first in the comparison, regardless of execution
+order. The last two columns compare repetitions of the same collector.
+Numbers in each cell are losses followed by gains.
+
+| Suite | Pair 1 | Pair 2 | V8 repeats | Counter repeats |
+|---|---:|---:|---:|---:|
+| web shard 1/3 | 23 / 3 | 25 / 8 | 5 / 0 | 2 / 0 |
+| design system | 13 / 0 | 13 / 0 | 0 / 0 | 0 / 0 |
+
+Across the two pairs, 875 distinct web counters and 806 design counters
+changed. The private audit reconciled each count to its contributing test
+files and UTF-16 ranges. The same 23 web and 13 design locations lost hits
+in both pairs. The controls included default expressions when the caller
+supplied a value, or code past an early return, throw or loop continuation.
+Three web statements gained hits in both pairs. They followed skipped
+conditional awaits. One statement ran 24 times and the other two each ran
+once. The remaining two losses and five gains occurred in one pair and
+varied between runs of the same collector.
+
+The private trace queried the test selector at all 72,666 distinct mapped
+starts per invocation, including locations where the report count did not
+change. With two workers the first import of a shared module can move from
+one test file to another. The trace records which files initialized it.
+A second comparison used the earlier serial capture as a check on scheduling.
+In all four old/new pairs, 338 additional file memberships had positive
+function entries missing from the V8 flush and 14 followed skipped awaits.
+The 290 consistently removed memberships were 217 guarded paths, 71 defaults
+and two optional suffixes. None of the 28 overcredited file and offset
+pairs found in an earlier optional-chain experiment remained positive.
+
+The audit includes test-selector results, both raw report formats and each
+change joined to the contributing test files. They stay with the private
+workload. Source locations shared by multiple nodes still use the reader's
+own merge rules. This comparison covers the recorded inventory only.
 
 ## Source and raw evidence
 
-- Runner source `98a846e7b98bf1e25bd429bec8f38bc324ec0ff2`, build ID `3644df30d92dda49`.
-- Linux x64 candidate SHA-256 `51f24ae470324994001e0f1c15bb221add8db5b8bf071d9197fdbb5986d76032`.
+- Runner source `f12c6a1a845e6d989036b7f378f074519606bd9e`, build ID `155230013ce214b5`.
+- Linux x64 candidate SHA-256 `d2a62f25922d4af10dce88ab9e554cadcfab29f6c1fae0d4e7b983558ff4b328`.
 - Linux x64 control SHA-256 `f9e992fc8421d2487176dddb9e9c7e9a02ac1dd4be911e5ecdf88ec89f9194c9`.
 - Rust 1.100.1, V8 158.0.0 and DOM `e19212b38d581744b1e2a7038494bcf3a8544b12`.
   The release used [the pinned Linux SDK](../../../scripts/v8-linux-sdk.json).
-- [Native build 52842881815](https://github.com/stanlrt/turbo-test/actions/runs/52842881815)
-  compiled the branch tip in a clean target directory. A second checkout of
-  the same commit computed the build ID during Clippy in run `52842887447`.
+- [Native build 52848038207](https://github.com/stanlrt/turbo-test/actions/runs/52848038207)
+  compiled that commit in a clean target directory. A second checkout of
+  the same commit computed the build ID during Clippy in run `52848044104`.
   Every candidate unit had that ID and the native artifact digest.
 - Workload and benchmark revisions, inventory hashes and resources are in
-  [profile.json](profile.json). Private J-OS Actions run `52845075303`
-  holds `measure-web` and `measure-design`. Run `52845069288` holds
-  `probe-web` and `probe-design`. Run `52845063345` holds
-  `compare-web` and `compare-design`. Run `52846559200` holds
+  [profile.json](profile.json). Private J-OS Actions run `52850115710`
+  holds `measure-web` and `measure-design`. Run `52850126369` holds
+  `probe-web` and `probe-design`. Run `52850121387` holds
+  `compare-web` and `compare-design`. Run `52851482201` holds
   `locations` with per-file lookups. Retention is 30 days. These archives
   contain application data and remain private.
 
