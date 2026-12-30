@@ -58,6 +58,12 @@ fn restore_site(scope: &mut PinScope, site: Local<Object>, plan: &Plan) -> Optio
     let line = number(scope, site, "getLineNumber")?;
     let col = number(scope, site, "getColumnNumber")?;
     let (delta, absolute) = plan.corrections(line, col);
+    let position = number(scope, site, "getPosition").map(|pos| pos.saturating_sub(absolute));
+    if counters::precise(scope)
+        && position.is_some_and(|pos| !plan.matches_position(line, col - delta, pos))
+    {
+        return None;
+    }
     if delta != 0 {
         let text = site.to_string(scope)?.to_rust_string_lossy(scope);
         let fixed = text.replacen(
@@ -69,8 +75,8 @@ fn restore_site(scope: &mut PinScope, site: Local<Object>, plan: &Plan) -> Optio
         constant(scope, site, "toString", fixed.into());
         set_number(scope, site, "getColumnNumber", col - delta);
     }
-    if let Some(pos) = number(scope, site, "getPosition") {
-        set_number(scope, site, "getPosition", pos.saturating_sub(absolute));
+    if let Some(pos) = position {
+        set_number(scope, site, "getPosition", pos);
     }
     restore_enclosing(scope, site, plan)
 }

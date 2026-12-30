@@ -9,6 +9,7 @@ pub(crate) struct Plan {
     pub source: String,
     pub prefix: usize,
     pub slots: usize,
+    lines: Vec<u32>,
     shifts: Vec<Shift>,
     functions: Vec<Function>,
 }
@@ -138,6 +139,7 @@ impl Plan {
             slots: probes.slots.len(),
             shifts,
             functions: coords.ranges(probes.slots),
+            lines: coords.lines,
         };
         Some((wrapped, plan))
     }
@@ -158,6 +160,16 @@ impl Plan {
             0
         };
         (delta, prefix + shift.added)
+    }
+
+    /// A native import and a Vite transform can have the same filename.
+    /// Check that the corrected absolute position also belongs to this line.
+    pub fn matches_position(&self, line: u32, column: u32, position: u32) -> bool {
+        let Some(start) = line.checked_sub(1).and_then(|i| self.lines.get(i as usize)) else {
+            return false;
+        };
+        u64::from(*start) + CODE_DEFINITION.len() as u64 + u64::from(column)
+            == u64::from(position) + 1
     }
 
     /// V8 returns precisely the text between the function's original delimiters.
@@ -248,3 +260,7 @@ impl Range {
         .unwrap();
     }
 }
+
+#[cfg(test)]
+#[path = "plan_tests.rs"]
+mod tests;

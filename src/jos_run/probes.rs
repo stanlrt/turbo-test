@@ -166,12 +166,25 @@ impl Probes {
         }
     }
 
-    fn method_range(&mut self, index: usize, key: &PropertyKey<'_>, start: u32) {
+    fn method_range(&mut self, index: usize, key: &PropertyKey<'_>, start: u32, prefix: &str) {
         let slot = &mut self.slots[index];
         slot.span.start = start;
         if let (Some(name), Some(key)) = (&mut slot.function, key.static_name()) {
             if name.is_empty() {
-                *name = key.to_string();
+                *name = format!("{prefix}{key}");
+            }
+        }
+    }
+
+    fn name_expression(&mut self, first: usize, value: &Expression<'_>, name: &str) {
+        let expr = value.without_parentheses();
+        if !expr.is_function() {
+            return;
+        }
+        let slot = self.slots[first..].iter_mut().find(|p| p.span == expr.span());
+        if let Some(inferred) = slot.and_then(|p| p.function.as_mut()) {
+            if inferred.is_empty() {
+                *inferred = name.to_owned();
             }
         }
     }
@@ -219,7 +232,14 @@ impl<'a> Visit<'a> for Probes {
         let index = self.slots.len();
         self.visit_expression(&property.value);
         if method {
-            self.method_range(index, &property.key, property.span.start);
+            let prefix = match property.kind {
+                PropertyKind::Get => "get ",
+                PropertyKind::Set => "set ",
+                PropertyKind::Init => "",
+            };
+            self.method_range(index, &property.key, property.span.start, prefix);
+        } else if let Some(name) = property.key.static_name() {
+            self.name_expression(index, &property.value, &name);
         }
     }
 
@@ -233,7 +253,12 @@ impl<'a> Visit<'a> for Probes {
             .iter()
             .position(|p| p.function.is_some() && p.span == method.value.span);
         if let Some(index) = index {
-            self.method_range(first + index, &method.key, method.span.start);
+            let prefix = match method.kind {
+                MethodDefinitionKind::Get => "get ",
+                MethodDefinitionKind::Set => "set ",
+                _ => "",
+            };
+            self.method_range(first + index, &method.key, method.span.start, prefix);
         }
     }
 
@@ -270,8 +295,9 @@ impl<'a> Visit<'a> for Probes {
         } else {
             // The reader subtracts the then count from the count at "if".
             // A test that throws or never resumes has made neither choice.
-            // Count completed decisions at that one offset, leaving the
-            // condition itself and any enclosing unbraced arm independent.
+            // Count completed decisions on the "i" only. The J-OS reader
+            // samples even an unbraced arm at start + 1. In a nested if,
+            // the "f" therefore still counts entry into the outer then arm.
             let at = node.span.start;
             let id = self.probe(Span::new(at, at + 1));
             let hit = format!("{}[{id}]++", self.name);
@@ -302,6 +328,14 @@ impl<'a> Visit<'a> for Probes {
         walk::walk_variable_declaration(self, node);
     }
 
+    fn visit_variable_declarator(&mut self, node: &VariableDeclarator<'a>) {
+        let first = self.slots.len();
+        walk::walk_variable_declarator(self, node);
+        if let (Some(value), Some(name)) = (&node.init, node.id.get_identifier_name()) {
+            self.name_expression(first, value, name.as_str());
+        }
+    }
+
     fn visit_conditional_expression(&mut self, node: &ConditionalExpression<'a>) {
         self.operand(&node.consequent);
         self.operand(&node.alternate);
@@ -318,7 +352,11 @@ impl<'a> Visit<'a> for Probes {
         if node.operator.is_logical() {
             self.operand(&node.right);
         }
+        let first = self.slots.len();
         walk::walk_assignment_expression(self, node);
+        if let Some(name) = node.left.get_identifier_name() {
+            self.name_expression(first, &node.right, name);
+        }
     }
 
     fn visit_switch_case(&mut self, case: &SwitchCase<'a>) {

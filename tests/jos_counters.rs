@@ -213,6 +213,10 @@ export function evaluate(first) {
   const a = first(), b = "second initializer";
   return a + b;
 }
+export function nested(ready, read) {
+  if (ready) if (read()) return "nested hit";
+  return "nested miss";
+}
 export function names() {
   const a = 1, fn = () => a, cls = class {};
   for (let i = 0, end = fn(); i < end; i++) return [fn.name, cls.name];
@@ -222,12 +226,13 @@ export function names() {
     p.file(
         "t.test.ts",
         r#"import { it, expect } from 'vitest';
-import { decide, evaluate, names } from './app';
+import { decide, evaluate, names, nested } from './app';
 it('distinguishes an exception from a false test', () => {
   const fail = () => { throw new Error('halt'); };
   expect(() => decide(fail)).toThrow('halt');
   expect(decide(() => true)).toBe('accepted');
   expect(() => evaluate(fail)).toThrow('halt');
+  expect(() => nested(true, fail)).toThrow('halt');
   expect(names()).toEqual(['fn', 'cls']);
 });"#,
     );
@@ -240,6 +245,12 @@ it('distinguishes an exception from a false test', () => {
             ("accepted", 1),
             ("rejected", 0),
             ("second initializer", 0),
+            ("if (ready)", 1),
+            ("if (read())", 0),
+            // The reader samples the unbraced outer then arm one unit in.
+            ("f (read())", 1),
+            ("nested hit", 0),
+            ("nested miss", 0),
         ],
     );
 }

@@ -156,7 +156,9 @@ fn buffer_for<'s>(
     handle: usize,
     slots: usize,
 ) -> v8::Local<'s, v8::ArrayBuffer> {
-    let existing = scope.get_slot::<Scripts>().and_then(|s| s.modules.get(&handle));
+    let existing = scope
+        .get_slot::<Scripts>()
+        .and_then(|s| s.modules.get(&handle));
     match existing {
         Some(instance) => {
             let store = instance.store.clone();
