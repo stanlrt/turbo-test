@@ -170,6 +170,50 @@ export function task() { fail(); return "unreachable"; }
 }
 
 #[test]
+fn a_throw_does_not_take_an_implicit_else_or_reach_a_later_declarator() {
+    let p = project("jos-decisions");
+    p.file(
+        "app.ts",
+        r#"export function decide(predicate) {
+  if (predicate()) return "accepted";
+  return "rejected";
+}
+export function evaluate(first) {
+  const a = first(), b = "second initializer";
+  return a + b;
+}
+export function names() {
+  const a = 1, fn = () => a, cls = class {};
+  for (let i = 0, end = fn(); i < end; i++) return [fn.name, cls.name];
+}
+"#,
+    );
+    p.file(
+        "t.test.ts",
+        r#"import { it, expect } from 'vitest';
+import { decide, evaluate, names } from './app';
+it('distinguishes an exception from a false test', () => {
+  const fail = () => { throw new Error('halt'); };
+  expect(() => decide(fail)).toThrow('halt');
+  expect(decide(() => true)).toBe('accepted');
+  expect(() => evaluate(fail)).toThrow('halt');
+  expect(names()).toEqual(['fn', 'cls']);
+});"#,
+    );
+    run(&p, true, &["--reporter", "json"]);
+    check_counts(
+        &p,
+        "t.test.ts",
+        &[
+            ("if (", 1),
+            ("accepted", 1),
+            ("rejected", 0),
+            ("second initializer", 0),
+        ],
+    );
+}
+
+#[test]
 fn coverage_keeps_stack_strings_structured_sites_task_locations_and_inline_updates() {
     let p = project("jos-positions");
     p.file(

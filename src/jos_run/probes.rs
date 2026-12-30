@@ -267,8 +267,39 @@ impl<'a> Visit<'a> for Probes {
         self.arm(&node.consequent);
         if let Some(body) = &node.alternate {
             self.arm(body);
+        } else {
+            // The reader subtracts the then count from the count at "if".
+            // A test that throws or never resumes has made neither choice.
+            // Count completed decisions at that one offset, leaving the
+            // condition itself and any enclosing unbraced arm independent.
+            let at = node.span.start;
+            let id = self.probe(Span::new(at, at + 1));
+            let hit = format!("{}[{id}]++", self.name);
+            let close = format!(")?({hit},true):({hit},false))");
+            self.wrap(node.test.span(), "((".into(), &close);
         }
         walk::walk_if_statement(self, node);
+    }
+
+    fn visit_variable_declaration(&mut self, node: &VariableDeclaration<'a>) {
+        // Each initializer after the first can be skipped by a throw in a
+        // previous one. An empty binding pattern introduces no name and
+        // leaves anonymous function/class name inference intact, even in for.
+        for decl in node.declarations.iter().skip(1) {
+            if let Some(value) = &decl.init {
+                let at = decl.span;
+                match decl.kind {
+                    VariableDeclarationKind::Using | VariableDeclarationKind::AwaitUsing => {
+                        self.expression(at, value.span());
+                    }
+                    _ => {
+                        let id = self.probe(at);
+                        self.insert(at.start, format!("{{}}={}[{id}]++,", self.name));
+                    }
+                }
+            }
+        }
+        walk::walk_variable_declaration(self, node);
     }
 
     fn visit_conditional_expression(&mut self, node: &ConditionalExpression<'a>) {
