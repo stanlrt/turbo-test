@@ -64,21 +64,33 @@ fn restore_site(scope: &mut PinScope, site: Local<Object>, plan: &Plan) -> Optio
     {
         return None;
     }
-    if delta != 0 {
-        let text = site.to_string(scope)?.to_rust_string_lossy(scope);
-        let fixed = text.replacen(
-            &format!(":{line}:{col}"),
-            &format!(":{line}:{}", col - delta),
-            1,
-        );
-        let fixed = v8::String::new(scope, &fixed)?;
-        constant(scope, site, "toString", fixed.into());
-        set_number(scope, site, "getColumnNumber", col - delta);
-    }
+    restore_column(scope, site, line, col, delta)?;
     if let Some(pos) = position {
         set_number(scope, site, "getPosition", pos);
     }
     restore_enclosing(scope, site, plan)
+}
+
+fn restore_column(
+    scope: &mut PinScope,
+    site: Local<Object>,
+    line: u32,
+    col: u32,
+    delta: u32,
+) -> Option<()> {
+    if delta == 0 {
+        return Some(());
+    }
+    let text = site.to_string(scope)?.to_rust_string_lossy(scope);
+    let fixed = text.replacen(
+        &format!(":{line}:{col}"),
+        &format!(":{line}:{}", col - delta),
+        1,
+    );
+    let fixed = v8::String::new(scope, &fixed)?;
+    constant(scope, site, "toString", fixed.into());
+    set_number(scope, site, "getColumnNumber", col - delta);
+    Some(())
 }
 
 fn restore_enclosing(scope: &mut PinScope, site: Local<Object>, plan: &Plan) -> Option<()> {

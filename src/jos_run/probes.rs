@@ -181,7 +181,9 @@ impl Probes {
         if !expr.is_function() {
             return;
         }
-        let slot = self.slots[first..].iter_mut().find(|p| p.span == expr.span());
+        let slot = self.slots[first..]
+            .iter_mut()
+            .find(|p| p.span == expr.span());
         if let Some(inferred) = slot.and_then(|p| p.function.as_mut()) {
             if inferred.is_empty() {
                 *inferred = name.to_owned();

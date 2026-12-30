@@ -256,6 +256,56 @@ it('distinguishes an exception from a false test', () => {
 }
 
 #[test]
+fn labels_switch_fallthrough_and_short_circuits_count_only_taken_paths() {
+    let p = project("jos-flow");
+    p.file(
+        "app.ts",
+        r#"export function classify(values, { label = "unused default" }) {
+  const result = [];
+  outer: for (const n of values) {
+    if (n === 0) continue outer;
+    switch (n) {
+      case 1: result.push("single"); break;
+      case 2:
+      case 3: result.push("pair"); break;
+      default: result.push("unknown");
+    }
+  }
+  let choice = null;
+  choice ??= "picked";
+  choice ??= "skipped";
+  return [result, choice, label || "unused fallback"];
+}"#,
+    );
+    p.file(
+        "t.test.ts",
+        r#"import { it, expect } from 'vitest';
+import { classify } from './app';
+it('visits cases in order', () => {
+  expect(classify([0, 1, 2, 3], { label: 'given' }))
+    .toEqual([['single', 'pair', 'pair'], 'picked', 'given']);
+});"#,
+    );
+    run(&p, true, &["--reporter", "json"]);
+    check_counts(
+        &p,
+        "t.test.ts",
+        &[
+            ("unused default", 0),
+            ("continue outer", 1),
+            ("case 1:", 1),
+            ("case 2:", 1),
+            ("case 3:", 2),
+            ("pair", 2),
+            ("unknown", 0),
+            ("picked", 1),
+            ("skipped", 0),
+            ("unused fallback", 0),
+        ],
+    );
+}
+
+#[test]
 fn coverage_keeps_stack_strings_structured_sites_task_locations_and_inline_updates() {
     let p = project("jos-positions");
     p.file(
@@ -355,6 +405,31 @@ it('executes a copy outside the closure', () => {
             ("n + 2", 0),
         ],
     );
+}
+
+#[test]
+fn native_only_run_units_still_use_precise_v8_ranges() {
+    let p = project("jos-native");
+    p.file(
+        "app.ts",
+        "export function called() { return 'native hit'; }",
+    );
+    p.file(
+        "t.test.ts",
+        "import { it } from 'vitest'; import { called } from './app';\n\
+         it('twice', () => { called(); called(); });",
+    );
+    let unit = p.path("unit");
+    let env = [
+        ("TURBO_VITE_MODULES", "0"),
+        ("TURBO_JOS_RUN", unit.to_str().unwrap()),
+        ("TURBO_JOS_REPO_ROOT", p.dir.to_str().unwrap()),
+        ("TURBO_JOBS", "1"),
+    ];
+    let result = turbo_test(&p.dir, &["--reporter", "json"], &env);
+    assert_eq!(result.code, Some(0), "{}", result.all());
+    assert_eq!(json(&p, "unit/run.json")["coverage"]["provider"], "v8-raw");
+    check_counts(&p, "t.test.ts", &[("native hit", 2)]);
 }
 
 #[test]

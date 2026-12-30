@@ -2,8 +2,14 @@ use super::*;
 
 fn location(code: &str, marker: &str) -> (u32, u32) {
     let before = &code[..code.find(marker).unwrap()];
-    let line = before.rsplit(['\n', '\r', '\u{2028}', '\u{2029}']).next().unwrap();
-    (line.encode_utf16().count() as u32 + 1, before.encode_utf16().count() as u32)
+    let line = before
+        .rsplit(['\n', '\r', '\u{2028}', '\u{2029}'])
+        .next()
+        .unwrap();
+    (
+        line.encode_utf16().count() as u32 + 1,
+        before.encode_utf16().count() as u32,
+    )
 }
 
 #[test]
@@ -11,7 +17,10 @@ fn original_positions_survive_astral_text_nested_probes_and_all_js_line_endings(
     let code = "const x = '🧩'; alpha(x);\r\nif (x) beta(x);\r\
                 const y = x ? gamma() : 0;\u{2028}x && delta();\u{2029}epsilon();\nzeta();";
     let (script, plan) = Plan::build(code).unwrap();
-    for (i, name) in ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"].iter().enumerate() {
+    for (i, name) in ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"]
+        .iter()
+        .enumerate()
+    {
         let line = (i + 1) as u32;
         let (col, at) = location(&script[plan.prefix..], name);
         let (want_col, want_at) = location(code, name);
@@ -33,7 +42,10 @@ fn escaped_bindings_and_user_text_cannot_be_mistaken_for_a_counter() {
     let start = script.find("function kept").unwrap();
     let end = script.len() - CODE_SUFFIX.len();
     assert!(script[..plan.prefix].contains("$c$$=>"));
-    assert_eq!(plan.original_function(&script, &script[start..end]), Some(function));
+    assert_eq!(
+        plan.original_function(&script, &script[start..end]),
+        Some(function)
+    );
     assert!(plan.original_function(&script, "foreign()").is_none());
 }
 
@@ -55,6 +67,14 @@ fn raw_function_names_follow_bindings_methods_and_explicit_names() {
     let names: Vec<_> = plan.functions.iter().map(|f| f.name.as_str()).collect();
     assert_eq!(
         names,
-        ["", "arrow", "original", "run", "get value", "set item", "callback"]
+        [
+            "",
+            "arrow",
+            "original",
+            "run",
+            "get value",
+            "set item",
+            "callback"
+        ]
     );
 }
