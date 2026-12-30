@@ -10,6 +10,7 @@ pub(crate) struct Plan {
     pub prefix: usize,
     pub slots: usize,
     lines: Vec<u32>,
+    decisions: Vec<probes::Decision>,
     shifts: Vec<Shift>,
     functions: Vec<Function>,
 }
@@ -138,6 +139,7 @@ impl Plan {
             prefix,
             slots: probes.slots.len(),
             shifts,
+            decisions: probes.decisions,
             functions: coords.ranges(probes.slots),
             lines: coords.lines,
         };
@@ -186,7 +188,12 @@ impl Plan {
             .get(original(start)?..original(start + text.len())?)
     }
 
-    pub fn write_functions(&self, out: &mut Vec<u8>, counts: &[u32]) {
+    pub fn write_functions(&self, out: &mut Vec<u8>, counts: &mut [u32]) {
+        // The consumer derives implicit else = whole - then. Each total
+        // starts as the directly measured false count for this flush.
+        for d in &self.decisions {
+            counts[d.total] = counts[d.total].saturating_add(counts[d.then]);
+        }
         out.push(b'[');
         for function in &self.functions {
             let root = function.ranges[0];

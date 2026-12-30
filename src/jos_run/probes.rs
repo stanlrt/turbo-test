@@ -6,6 +6,7 @@ use oxc_ast::ast::*;
 use oxc_ast_visit::{walk, Visit};
 use oxc_parser::{ParseOptions, Parser};
 use oxc_span::{GetSpan, SourceType, Span};
+use std::collections::HashMap;
 
 pub(super) struct Probe {
     pub span: Span,
@@ -22,6 +23,12 @@ pub(super) struct Probes {
     pub name: String,
     pub slots: Vec<Probe>,
     pub edits: Vec<Edit>,
+    pub decisions: Vec<Decision>,
+}
+
+pub(super) struct Decision {
+    pub total: usize,
+    pub then: usize,
 }
 
 pub(super) fn collect(code: &str) -> Option<Probes> {
@@ -39,10 +46,12 @@ pub(super) fn collect(code: &str) -> Option<Probes> {
         name: binding_name(code, &parsed.program),
         slots: Vec::new(),
         edits: Vec::new(),
+        decisions: Vec::new(),
     };
     probes.statement(Span::new(0, code.len() as u32), 0);
     probes.slots[0].function = Some(String::new());
     probes.visit_program(&parsed.program);
+    probes.link_decisions();
     Some(probes)
 }
 
@@ -139,13 +148,32 @@ impl Probes {
         }
     }
 
-    fn arm(&mut self, body: &Statement<'_>) {
+    fn arm(&mut self, body: &Statement<'_>) -> usize {
         let span = body.span();
         if matches!(body, Statement::BlockStatement(_)) {
-            self.statement(span, span.start + 1);
+            self.statement(span, span.start + 1)
         } else {
             let id = self.probe(span);
             self.wrap(span, format!("{{{}[{id}]++;", self.name), "}");
+            id
+        }
+    }
+
+    /// Both kinds of arm are sampled at start + 1. In `{if (x)...}` that
+    /// lands on the nested decision. Resolve these dependencies inside out
+    /// so subtracting that exact sample recovers only real false paths.
+    fn link_decisions(&mut self) {
+        let mut totals = HashMap::new();
+        self.decisions.reverse();
+        for decision in &mut self.decisions {
+            let arm = self.slots[decision.then].span;
+            let sample = arm.start + 1;
+            if sample < arm.end {
+                if let Some(&total) = totals.get(&sample) {
+                    decision.then = total;
+                }
+            }
+            totals.insert(self.slots[decision.total].span.start, decision.total);
         }
     }
 
@@ -291,19 +319,17 @@ impl<'a> Visit<'a> for Probes {
     }
 
     fn visit_if_statement(&mut self, node: &IfStatement<'a>) {
-        self.arm(&node.consequent);
+        let then = self.arm(&node.consequent);
         if let Some(body) = &node.alternate {
             self.arm(body);
         } else {
-            // The reader subtracts the then count from the count at "if".
-            // A test that throws or never resumes has made neither choice.
-            // Count completed decisions on the "i" only. The J-OS reader
-            // samples even an unbraced arm at start + 1. In a nested if,
-            // the "f" therefore still counts entry into the outer then arm.
+            // Count the false path directly. A test that throws or never
+            // resumes has made neither choice. Reserve just the "i" so
+            // an unbraced enclosing arm can still sample the "f".
             let at = node.span.start;
-            let id = self.probe(Span::new(at, at + 1));
-            let hit = format!("{}[{id}]++", self.name);
-            let close = format!(")?({hit},true):({hit},false))");
+            let total = self.probe(Span::new(at, at + 1));
+            self.decisions.push(Decision { total, then });
+            let close = format!(")||({}[{total}]++,false))", self.name);
             self.wrap(node.test.span(), "((".into(), &close);
         }
         walk::walk_if_statement(self, node);

@@ -55,6 +55,48 @@ fn invalid_source_is_left_to_the_native_compiler() {
 }
 
 #[test]
+fn compact_nested_decisions_never_turn_a_throw_into_a_false_branch() {
+    let code = "if (a){if (b()){if (c()) hit();}}";
+    let (_, plan) = Plan::build(code).unwrap();
+    assert_eq!(plan.decisions.len(), 3);
+    for completed in [0, 1] {
+        // Enter both outer arms. The last condition throws or returns false.
+        let mut counts = vec![1; plan.slots];
+        for decision in &plan.decisions {
+            counts[decision.total] = 0;
+        }
+        let inner = &plan.decisions[0];
+        counts[inner.then] = 0;
+        counts[inner.total] = completed;
+        let mut bytes = Vec::new();
+        plan.write_functions(&mut bytes, &mut counts);
+        let functions: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let ranges = functions[0]["ranges"].as_array().unwrap();
+        for (at, _) in code.match_indices("if") {
+            // Each outer arm is sampled at the next "i", not at its brace.
+            let offset = (CODE_DEFINITION.len() + at) as u64;
+            assert_eq!(sample(ranges, offset), completed as u64);
+            assert_eq!(sample(ranges, offset + 1), 1);
+        }
+    }
+}
+
+fn sample(ranges: &[serde_json::Value], offset: u64) -> u64 {
+    ranges
+        .iter()
+        .filter_map(|range| {
+            let start = range["startOffset"].as_u64()?;
+            let end = range["endOffset"].as_u64()?;
+            (start..end)
+                .contains(&offset)
+                .then_some((end - start, range["count"].as_u64()?))
+        })
+        .min()
+        .unwrap()
+        .1
+}
+
+#[test]
 fn raw_function_names_follow_bindings_methods_and_explicit_names() {
     let code = r#"
         const arrow = () => 1, named = function original() {};
