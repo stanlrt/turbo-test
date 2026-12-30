@@ -1,11 +1,9 @@
 //! Native code coverage via V8's Inspector `Profiler` precise-coverage domain.
 //!
-//! Everything here is gated behind `enabled()` (the `--coverage` flag) — when off, the runner
-//! never constructs a Collector, names a script, or emits a source map, so the default fast path
-//! is byte-identical. V8 precise coverage is near-zero runtime overhead (no Istanbul-style
-//! instrumentation): the engine records per-function call counts and block ranges internally, we
-//! just read them out at the end of each file and remap the byte ranges back to original `.ts`
-//! lines through the esbuild source map we emit (under coverage only).
+//! `--coverage` collects function and block counts from the entire isolate. At the
+//! end of each file we remap them through the esbuild source map. J-OS run units
+//! can also use this collector for native scripts. Vite modules normally use
+//! `jos_run::counters` instead, avoiding isolate-wide profiling of dependencies.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};

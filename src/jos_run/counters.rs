@@ -35,11 +35,19 @@ pub(crate) fn prepare(record: bool, code: &str) -> Option<(String, Arc<Plan>)> {
 
 #[derive(Default)]
 struct Scripts {
-    by_id: HashMap<i32, Instance>,
+    modules: HashMap<usize, Instance>,
+    by_id: HashMap<i32, usize>,
     by_name: HashMap<String, i32>,
 }
 
+impl Scripts {
+    fn instance(&self, id: i32) -> Option<&Instance> {
+        self.modules.get(self.by_id.get(&id)?)
+    }
+}
+
 struct Instance {
+    id: i32,
     plan: Arc<Plan>,
     store: v8::SharedRef<v8::BackingStore>,
     source: Arc<Source>,
@@ -59,7 +67,7 @@ pub(crate) fn bind<'s>(
     let source = SCRIPTS
         .with(|s| s.borrow_mut().remove(&id))
         .expect("recorded Vite source");
-    let buffer = buffer_for(scope, id, plan.slots);
+    let buffer = buffer_for(scope, module.handle, plan.slots);
     let array = v8::Float64Array::new(scope, buffer, 0, plan.slots)?;
     if scope
         .get_slot::<Scripts>()
@@ -71,9 +79,11 @@ pub(crate) fn bind<'s>(
         return call_factory(scope, function, array);
     };
     scripts.by_name.insert(module.filename.clone(), id);
-    scripts.by_id.insert(
-        id,
+    scripts.by_id.insert(id, module.handle);
+    scripts.modules.insert(
+        module.handle,
         Instance {
+            id,
             plan: Arc::clone(plan),
             store: buffer.get_backing_store(),
             source,
@@ -127,7 +137,7 @@ fn function_source(
         return;
     };
     let id = function.script_id();
-    let Some(script) = scope.get_slot::<Scripts>().and_then(|s| s.by_id.get(&id)) else {
+    let Some(script) = scope.get_slot::<Scripts>().and_then(|s| s.instance(id)) else {
         return;
     };
     let module = Arc::clone(&script.module);
@@ -138,14 +148,15 @@ fn function_source(
     }
 }
 
-/// Re-evaluating the same cached V8 script can give us its previous id. Keep
-/// increments from both the original closure and the new one in that case.
+/// V8 may assign a new id on each evaluation, even for identical bytecode.
+/// Keep one store per immutable Vite module in this isolate. Old closures
+/// still contribute, without retaining a full array for each reset.
 fn buffer_for<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    id: i32,
+    handle: usize,
     slots: usize,
 ) -> v8::Local<'s, v8::ArrayBuffer> {
-    let existing = scope.get_slot::<Scripts>().and_then(|s| s.by_id.get(&id));
+    let existing = scope.get_slot::<Scripts>().and_then(|s| s.modules.get(&handle));
     match existing {
         Some(instance) => {
             let store = instance.store.clone();
@@ -156,7 +167,7 @@ fn buffer_for<'s>(
 }
 
 impl Instance {
-    fn write(&self, out: &mut Vec<u8>, id: i32, counts: &mut Vec<u32>) {
+    fn write(&self, out: &mut Vec<u8>, counts: &mut Vec<u32>) {
         if self.store.iter().all(|byte| byte.get() == 0) {
             return;
         }
@@ -168,7 +179,7 @@ impl Instance {
             counts.push(value as u32);
         }
         self.source
-            .write_script(out, id, &self.module.filename, |out| {
+            .write_script(out, self.id, &self.module.filename, |out| {
                 self.plan.write_functions(out, counts)
             });
     }
@@ -220,8 +231,8 @@ pub(crate) fn flush(scope: &mut v8::PinScope, file: &Path) {
     super::write_coverage(file, raw.as_deref(), |out| {
         if let Some(scripts) = scripts {
             let mut counts = Vec::new();
-            for (&id, instance) in &scripts.by_id {
-                instance.write(out, id, &mut counts);
+            for instance in scripts.modules.values() {
+                instance.write(out, &mut counts);
             }
         }
     });
@@ -230,7 +241,7 @@ pub(crate) fn flush(scope: &mut v8::PinScope, file: &Path) {
 pub(crate) fn column(scope: &v8::PinScope, id: usize, line: usize, col: usize) -> usize {
     let instance = scope
         .get_slot::<Scripts>()
-        .and_then(|s| s.by_id.get(&(id as i32)));
+        .and_then(|s| s.instance(id as i32));
     let Some(instance) = instance else { return col };
     col.saturating_sub(instance.plan.corrections(line as u32, col as u32).0 as usize)
 }
@@ -240,7 +251,7 @@ pub(super) fn has_scripts(scope: &v8::PinScope) -> bool {
 }
 
 pub(super) fn plan_for_id(scope: &v8::PinScope, id: i32) -> Option<Arc<Plan>> {
-    let instance = scope.get_slot::<Scripts>()?.by_id.get(&id)?;
+    let instance = scope.get_slot::<Scripts>()?.instance(id)?;
     Some(Arc::clone(&instance.plan))
 }
 

@@ -152,6 +152,37 @@ export function unused() { return "never"; }
 }
 
 #[test]
+fn retained_and_reloaded_closures_contribute_to_one_module_count() {
+    let p = project("jos-reset");
+    p.file(
+        "app.ts",
+        r#"export function classify(n) {
+  if (n > 0) return "positive";
+  return "negative";
+}"#,
+    );
+    p.file(
+        "t.test.ts",
+        r#"import { it, expect, vi } from 'vitest';
+it('retains the first closure across a reset', async () => {
+  const previous = await import('./app');
+  expect(previous.classify(1)).toBe('positive');
+  vi.resetModules();
+  const current = await import('./app');
+  expect(current.classify).not.toBe(previous.classify);
+  expect(current.classify(1)).toBe('positive');
+  expect(previous.classify(-1)).toBe('negative');
+});"#,
+    );
+    run(&p, true, &["--reporter", "json"]);
+    check_counts(
+        &p,
+        "t.test.ts",
+        &[("function classify", 3), ("positive", 2), ("negative", 1)],
+    );
+}
+
+#[test]
 fn throwing_out_of_a_called_function_does_not_credit_the_following_statement() {
     let p = project("jos-unwind");
     p.file(
