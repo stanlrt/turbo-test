@@ -23,9 +23,14 @@ class BroadcastChannel extends __NodeEventTarget {
   }
   // What another thread said is heard at once: before what that thread does next, such as its end.
   static hear(name, value) {
-    for (const channel of [...open]) if (channel.#name === name) { channel.#ports?.port1.postMessage(value); channel.#deliver(); }
+    for (const channel of [...open]) if (channel.#name === name) channel.#take(value);
   }
-  #deliver() { if (this.#ports) __portDeliver(__portEndpoint(this.#ports.port2).id); }
+  #take(value) {
+    if (!this.#ports) return;
+    const record = __portEndpoint(this.#ports.port2);
+    record.queue.push({ data: __threadCopy(value), ports: [] });
+    __portDeliver(record.id);
+  }
   static receiver(value) { return value !== null && typeof value === 'object' && #name in value ? value.#ports?.port2 : value; }
   [__kInspect](depth, options) {
     const channel = BroadcastChannel.#of(this);
@@ -44,7 +49,8 @@ class BroadcastChannel extends __NodeEventTarget {
     if (arguments.length === 0) throw missing('message');
     if (!channel.#ports) throw new DOMException('BroadcastChannel is closed.', 'InvalidStateError');
     const sent = globalThis.__ttStructuredClone(message, [], []);
-    __broadcastPass('broadcast', [channel.#name, sent]);
+    // (the value itself: a Blob is known by its class, which the clone here does not keep)
+    __broadcastPass('broadcast', [channel.#name, message]);
     for (const other of [...open]) if (other !== channel && other.#name === channel.#name) other.#ports.port1.postMessage(sent);
   }
   ref() { BroadcastChannel.#of(this).#ports?.port2.ref(); return this; }

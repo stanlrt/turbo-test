@@ -132,8 +132,14 @@ test('objects of Node arrive as what they are, and shared memory is shared on a 
   channel.postMessage(cells);
   await stored;
   assert.equal(cells[0], 7);
-  channel.close();
   await thread.terminate();
+  for (const start of [apart, beside]) {
+    const back = heard(channel);
+    const sender = start("new BroadcastChannel('objects').postMessage(new Blob(['from a worker'])); setInterval(() => {}, 1000);");
+    assert.equal(await (await back).text(), 'from a worker');
+    await sender.terminate();
+  }
+  channel.close();
 });
 
 test('what cannot be cloned reaches nobody', async () => {

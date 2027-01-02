@@ -29,6 +29,8 @@ class __ThreadPacked {
     this.keys = this.ports.map(__wireLeave);
   }
 }
+// A clone that keeps the objects of Node, which those of the port to a channel of this thread do not.
+function __threadCopy(value) { return __threadCodecOf().decode(new __ThreadPacked(value, []).data); }
 function __threadSend(key, kind, value) {
   const { data, ports, keys } = value instanceof __ThreadPacked ? value : { data: value };
   globalThis.__ttThreadPost(key, kind, data, ports, keys);
