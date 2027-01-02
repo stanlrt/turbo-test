@@ -29,16 +29,10 @@ fn project(isolate: bool) -> Project {
     modes::project("jsdom-global", &files)
 }
 
-#[test]
-fn vitest_passes_the_page() {
-    let p = project(true);
+/// Real Vitest, with the repo's jsdom, passes `files` of the project.
+fn vitest_passes(p: &Project, files: &[&str]) {
     let output = std::process::Command::new("node")
-        .args([
-            "node_modules/vitest/vitest.mjs",
-            "run",
-            "a.test.js",
-            "c.test.js",
-        ])
+        .args([&["node_modules/vitest/vitest.mjs", "run"], files].concat())
         .current_dir(&p.dir)
         .output()
         .expect("Node is required as the control");
@@ -48,6 +42,11 @@ fn vitest_passes_the_page() {
         "Vitest: {shown}{}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+#[test]
+fn vitest_passes_the_page() {
+    vitest_passes(&project(true), &["a.test.js", "c.test.js"]);
 }
 
 #[test]
@@ -74,4 +73,57 @@ it('names it', () => {
     let p = modes::project("jsdom-limits", &[("a.test.js", source)]);
     let run = turbo_test(&p.dir, &["--reporter", "json"], &[]);
     assert_eq!(json_report(&run)["numPassedTests"], 1, "{}", run.all());
+}
+
+fn window_project(isolate: bool, files: &[(&str, &str)]) -> Project {
+    let config = format!(
+        "export default {{ test: {{ environment: 'jsdom', isolate: {isolate}, fileParallelism: false, maxWorkers: 1 }} }};\n"
+    );
+    let own = [
+        ("package.json", r#"{"name":"jsdom-window","type":"module"}"#),
+        ("vitest.config.mjs", &config),
+    ];
+    modes::project("jsdom-window", &[&own, files].concat())
+}
+
+fn passes_as_in_vitest(isolate: bool, files: &[(&str, &str)], tests: u64) {
+    vitest_passes(&window_project(isolate, files), &[]);
+    for env in modes::MODES {
+        modes::passes_in(&window_project(isolate, files), env, tests);
+    }
+}
+
+#[test]
+fn the_window_of_jsdom_is_beside_the_global() {
+    let files = [
+        (
+            "window.test.js",
+            include_str!("data/jsdom-window/window.test.js"),
+        ),
+        (
+            "early.test.js",
+            include_str!("data/jsdom-window/early.test.js"),
+        ),
+    ];
+    passes_as_in_vitest(true, &files, 9);
+}
+
+/// A file has its own global and window, or with `isolate: false` all of a worker share them.
+#[test]
+fn a_setup_file_can_lead_the_global_to_the_window() {
+    let config = |isolate: bool| {
+        format!("export default {{ test: {{ environment: 'jsdom', isolate: {isolate}, fileParallelism: false, maxWorkers: 1, setupFiles: ['./setup.js'] }} }};\n")
+    };
+    let test = include_str!("data/jsdom-window/storage.test.js");
+    let fresh = include_str!("data/jsdom-window/fresh.test.js");
+    let files = [
+        ("setup.js", include_str!("data/jsdom-window/setup.js")),
+        ("a.test.js", test),
+        ("b.test.js", test),
+    ];
+    let (apart, together) = (config(true), config(false));
+    let isolated = [("vitest.config.mjs", &*apart), ("c.test.js", fresh)];
+    passes_as_in_vitest(true, &[&files[..], &isolated].concat(), 5);
+    let shared = [("vitest.config.mjs", &*together)];
+    passes_as_in_vitest(false, &[&files[..], &shared].concat(), 4);
 }
