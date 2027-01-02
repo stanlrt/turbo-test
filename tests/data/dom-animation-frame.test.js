@@ -63,3 +63,21 @@ it('frame timestamps follow the fake performance clock', () => {
     vi.useRealTimers();
   }
 });
+
+it('frames go on after a fake clock that had one left', async () => {
+  vi.useFakeTimers();
+  requestAnimationFrame(() => {});
+  vi.clearAllTimers();
+  const faked = vi.fn();
+  requestAnimationFrame(faked);
+  vi.advanceTimersByTime(16);
+  expect(faked).toHaveBeenCalledOnce();
+  requestAnimationFrame(faked);
+  vi.useRealTimers();
+  expect(await new Promise(resolve => requestAnimationFrame(resolve))).toBeGreaterThan(0);
+  expect(faked).toHaveBeenCalledOnce();
+});
+
+it('leaves a frame behind: the next file gets its own', () => {
+  requestAnimationFrame(() => {});
+});
