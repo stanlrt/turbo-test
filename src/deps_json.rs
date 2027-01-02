@@ -200,7 +200,7 @@ const WAYS: [(&str, Way); 53] = [
 
 /// The natives known to depend on no file, or on files the resolver records when they load. A
 /// native in neither list makes a list incomplete: one added later must be placed first.
-const KNOWN: [&str; 150] = [
+const KNOWN: [&str; 151] = [
     // loading: every path goes through the resolver
     "__ttAsyncDone",
     "__ttAsyncEnd",
