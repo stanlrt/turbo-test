@@ -17100,6 +17100,7 @@ fn run_fresh_file(
     if dom {
         setup_dom(scope, entry_abs)?;
         apply_env_profile(scope, entry_abs);
+        run_js(scope, "globalThis.__ttNoteWindow();");
     }
     if crate::vite_modules::enabled() {
         return run_vite_file(scope, global, entry_abs);
@@ -17239,6 +17240,7 @@ fn prepare_reused_environment(scope: &mut v8::PinScope, entry_abs: &Path) -> Res
     if DOM_INSTALLED.with(|d| d.get()) {
         set_environment_modes(scope, entry_abs);
         apply_env_profile(scope, entry_abs);
+        run_js(scope, "globalThis.__ttNoteWindow();");
     }
     crate::plugin_matchers::install(scope)?;
     crate::plugin_canvas_axe::install(scope)

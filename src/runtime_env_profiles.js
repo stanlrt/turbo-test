@@ -430,6 +430,99 @@ globalThis.__ttKeepHistory = (w) => {
   const { get } = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(history), 'state');
   __ttPageHistory = { state: () => get.call(history), replace: (state, url) => replaceState.call(history, state, '', url) };
 };
+// `jsdom.window` is an object of its own, as jsdom's window beside Node's global. Vitest's
+// populateGlobal puts the names of the window on the global, and so does this, when somebody asks for the
+// window first:
+//   - what is assigned to such a name of the global goes to the window too, and what is assigned to
+//     the window shows on the global, unless the global has a value of its own or it is a function;
+//   - a name of the global that is defined anew, stubbed, spied on or deleted leaves the window as it was;
+//   - names that are Node's stay apart.
+const __ttNames = (text) => new Set(text.split(' '));
+// The window only gives these: nothing can be assigned to them.
+const __ttWindowFixed = __ttNames('document location history navigator customElements localStorage sessionStorage');
+// What is assigned to these takes the place of the getter ([Replaceable]).
+const __ttWindowReplaceable = __ttNames('innerWidth innerHeight outerWidth outerHeight devicePixelRatio scrollX scrollY pageXOffset pageYOffset screenX screenY screenLeft screenTop screen origin length event external locationbar menubar personalbar scrollbars statusbar toolbar');
+const __ttWindowSelves = ['window', 'self', 'frames', 'parent', 'top', 'globalThis'];
+// Vitest leaves these of the global to Node. (It takes the typed arrays from the window; there is one of each here.)
+const __ttWindowApart = __ttNames('Object Function Array Number parseFloat parseInt Infinity NaN undefined Boolean String Symbol Date Promise RegExp Error AggregateError EvalError RangeError ReferenceError SyntaxError TypeError URIError JSON Math Intl Atomics ArrayBuffer Int8Array Uint8Array Uint8ClampedArray Int16Array Uint16Array Int32Array Uint32Array Float32Array Float64Array BigUint64Array BigInt64Array DataView Map BigInt Set Iterator WeakMap WeakSet Proxy Reflect FinalizationRegistry WeakRef decodeURI decodeURIComponent encodeURI encodeURIComponent escape unescape eval isFinite isNaN console SuppressedError DisposableStack AsyncDisposableStack Float16Array SharedArrayBuffer WebAssembly Temporal setTimeout clearTimeout setInterval clearInterval queueMicrotask atob btoa crypto performance URL URLSearchParams AbortController AbortSignal Headers TextEncoder TextDecoder');
+// Node's and the runner's names, which the window does not have.
+const __ttWindowLacks = __ttNames('constructor process global Buffer setImmediate clearImmediate structuredClone fetch Request Response ReadableStream ReadableStreamDefaultReader ReadableStreamBYOBReader ReadableStreamBYOBRequest ReadableByteStreamController ReadableStreamDefaultController WritableStream WritableStreamDefaultWriter WritableStreamDefaultController TransformStream TransformStreamDefaultController CountQueuingStrategy ByteLengthQueuingStrategy TextEncoderStream TextDecoderStream CompressionStream DecompressionStream MessageChannel MessagePort BroadcastChannel URLPattern CryptoKey SubtleCrypto PerformanceEntry PerformanceMark PerformanceMeasure PerformanceResourceTiming PerformanceObserver PerformanceObserverEntryList jsdom Url deepEqual makeExpect makeSpy runSuite babelHelpers log require module exports expect expectTypeOf assertType assert chai vi vitest jest suite describe it test bench beforeEach afterEach beforeAll afterAll aroundEach aroundAll onTestFinished onTestFailed');
+// What tests replace: how the page had it is noted before the first code of the project runs.
+const __ttWindowNoted = [...__ttWindowFixed, ...__ttWindowReplaceable, ...'name status addEventListener removeEventListener dispatchEvent getComputedStyle getSelection matchMedia requestAnimationFrame cancelAnimationFrame alert blur close confirm focus moveBy moveTo open postMessage print prompt resizeBy resizeTo scroll scrollBy scrollTo stop reportError onerror onunhandledrejection Image Audio Option XMLHttpRequest WebSocket FileReader File Blob FormData DOMParser MutationObserver Storage Event CustomEvent MessageEvent CSS'.split(' ')];
+const __ttOwn = Object.getOwnPropertyDescriptor;
+let __ttNoted, __ttNotedNames, __ttJsdomWindow;
+globalThis.__ttNoteWindow = () => {
+  if (__ttNoted || globalThis.jsdom !== __ttJsdom) return;
+  __ttNoted = new Map(__ttWindowNoted.map((name) => [name, __ttOwn(globalThis, name)]));
+  __ttNotedNames = Object.getOwnPropertyNames(globalThis);
+};
+// The names that few replace, as they are now, and what the global inherits.
+function __ttNoteRest() {
+  for (const name of __ttNotedNames) if (!__ttNoted.has(name)) __ttNoted.set(name, __ttOwn(globalThis, name));
+  for (let object = Object.getPrototypeOf(globalThis); object && object !== Object.prototype; object = Object.getPrototypeOf(object)) {
+    for (const name of Object.getOwnPropertyNames(object)) if (!__ttNoted.get(name)) __ttNoted.set(name, __ttOwn(object, name));
+  }
+}
+const __ttIsMethod = (name, value) => typeof value === 'function' && name[0] !== name[0].toUpperCase();
+const __ttDefineValue = (target, name, value) => Object.defineProperty(target, name, { value, writable: true, enumerable: true, configurable: true });
+const __ttReadOf = (noted) => (noted.get ? () => noted.get.call(globalThis) : () => noted.value);
+// The page knows one window, the global: methods and accessors work on that.
+function __ttWindowMember(target, name, noted) {
+  const common = { enumerable: noted.enumerable, configurable: true };
+  if (__ttWindowFixed.has(name)) return { ...common, get: __ttReadOf(noted), set: name === 'location' ? (href) => { target.location.href = href; } : undefined };
+  if (__ttWindowReplaceable.has(name)) return { ...common, get: __ttReadOf(noted), set: (value) => { __ttDefineValue(target, name, value); } };
+  if (!('value' in noted)) return { ...common, get: __ttReadOf(noted), set: noted.set && ((value) => { noted.set.call(globalThis, value); }) };
+  if (!__ttIsMethod(name, noted.value)) return { ...common, value: noted.value, writable: true };
+  return { ...common, value: { [name](...args) { return Reflect.apply(noted.value, globalThis, args); } }[name], writable: true };
+}
+const __ttSameProperty = (one, other) => one?.get === other?.get && one?.value === other?.value && !one === !other;
+// A plain assignment, and not a new definition, as far as the property tells.
+const __ttIsAssigned = (now, noted) => Boolean(now?.writable && now.configurable) && now.enumerable === (noted && 'value' in noted ? noted.enumerable : true);
+// The property of the global for a name of the window.
+function __ttFollowing(target, name, noted, own) {
+  const method = noted && __ttIsMethod(name, noted.value) ? noted.value : undefined;
+  return {
+    get: () => (own.length ? own[0] : method ?? target[name]),
+    set: (value) => { own[0] = value; Reflect.set(target, name, value); },
+    enumerable: Boolean(noted?.enumerable), configurable: true,
+  };
+}
+const __ttIsShared = (name) => !__ttWindowApart.has(name) && !__ttWindowFixed.has(name);
+const __ttCanFollow = (name, noted) => noted.configurable && ('value' in noted || __ttWindowReplaceable.has(name));
+// (`matchMedia` has its name on the global, and jsdom has none)
+const __ttFollows = (name, noted) => __ttIsShared(name) && (noted ? __ttCanFollow(name, noted) : name === 'matchMedia');
+function __ttFollowWindow(target, name, noted) {
+  const now = __ttOwn(globalThis, name), stubs = globalThis.__stubbedGlobals, own = [];
+  const following = __ttFollowing(target, name, noted, own);
+  if (stubs?.has(name)) {
+    // (the stub goes later)
+    if (__ttSameProperty(stubs.get(name), noted)) stubs.set(name, following);
+    return;
+  }
+  if (!__ttSameProperty(now, noted)) {
+    if (!__ttIsAssigned(now, noted)) return;
+    following.set(now.value);
+  }
+  Object.defineProperty(globalThis, name, following);
+}
+const __ttIsOfWindow = (name) => !name.startsWith('__') && !__ttWindowLacks.has(name) && !__ttWindowSelves.includes(name);
+// Timers of the window have numbers, and run on the clock that the global has.
+function __ttWindowTimers(target) {
+  for (const name of ['setTimeout', 'setInterval']) {
+    __ttDefineValue(target, name, { [name](run, delay, ...args) { return Number(globalThis[name](() => Reflect.apply(run, target, args), delay)); } }[name]);
+  }
+  for (const name of ['clearTimeout', 'clearInterval']) __ttDefineValue(target, name, { [name](id) { globalThis[name](id); } }[name]);
+}
+function __ttMakeWindow() {
+  __ttNoteRest();
+  const target = Object.create(globalThis.Window?.prototype ?? Object.prototype);
+  const names = [...__ttNoted].filter(([name]) => __ttIsOfWindow(name));
+  for (const [name, noted] of names.filter(([, noted]) => noted)) Object.defineProperty(target, name, __ttWindowMember(target, name, noted));
+  for (const name of __ttWindowSelves) Object.defineProperty(target, name, { get: () => target, enumerable: true, configurable: true });
+  __ttWindowTimers(target);
+  for (const [name, noted] of names.filter((entry) => __ttFollows(...entry))) __ttFollowWindow(target, name, noted);
+  return target;
+}
 const __ttJsdomLacks = (member) => new Error(`turbo-test: jsdom.${member} is not supported`);
 function __ttParseUrl(url) {
   const parsed = typeof url === 'string' ? __nodeURL.parse(url) : null;
@@ -447,7 +540,7 @@ function __ttMovePage({ href, origin }) {
 }
 const __ttSerializeNode = (node) => (node.nodeType === 10 ? `<!DOCTYPE ${node.name}>` : node.nodeType === 8 ? `<!--${node.data}-->` : node.outerHTML);
 class __ttJSDOM {
-  get window() { return globalThis.window; }
+  get window() { return __ttJsdomWindow ??= __ttMakeWindow(); }
   get virtualConsole() { throw __ttJsdomLacks('virtualConsole'); }
   get cookieJar() { throw __ttJsdomLacks('cookieJar'); }
   serialize() { return Array.from(document.childNodes, __ttSerializeNode).join(''); }

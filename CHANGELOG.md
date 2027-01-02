@@ -81,7 +81,8 @@ All notable changes to `@miaskiewicz/turbo-test`. Format based on
   `tracing:child_process.spawn:start`, `:end` and `:error` for `spawn`, `exec`, `execFile` and `fork`. Code that follows
   the children of a program through them, such as a tracer, saw none.
 - With environment `jsdom`, the global `jsdom` that Vitest gives: `reconfigure({ url })` moves the page to another address,
-  and `window`, `serialize()` and `nodeLocation()` work. `cookieJar`, `virtualConsole` and `getInternalVMContext()` throw.
+  and `serialize()` and `nodeLocation()` work. `jsdom.window` is beside the global, as in Vitest: a storage, a function or
+  a size that a test redefines on the global is still the page's there. `cookieJar`, `virtualConsole` and `getInternalVMContext()` throw.
 - `URLPattern`, `WebAssembly.compileStreaming`
   and `instantiateStreaming`, the constants and packed settings of `node:http2`, `tls.getCiphers`,
   `tls.SecureContext`, `TLSSocket.getX509Certificate`, `Symbol.asyncDispose` of servers and
