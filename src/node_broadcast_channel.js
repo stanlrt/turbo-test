@@ -1,6 +1,6 @@
 // BroadcastChannel, adapted from Node's lib/internal/worker/io.js: each channel has a pair of
-// message ports, and a message goes to the ports of the others of its name. The channels are those
-// of the test file: a worker, which is a Node process of its own here, is not reached.
+// message ports, and a message goes to the ports of the others of its name. Here are the channels of one
+// thread; src/node_message_ports.js passes the messages on.
 (() => {
 const open = new Set();
 const invalidThis = () => __codecError(TypeError, 'ERR_INVALID_THIS', 'Value of "this" must be of type BroadcastChannel');
@@ -15,11 +15,17 @@ class BroadcastChannel extends __NodeEventTarget {
     this.#ports = new __NodeMessageChannel();
     for (const type of ['message', 'messageerror']) this.#ports.port2.on(type, (data) => { if (this.#ports) this.dispatchEvent(new __NodeMessageEvent(type, { data })); });
     open.add(this);
+    __broadcastName(this.#name);
   }
   static #of(channel) {
     if (channel === null || typeof channel !== 'object' || !(#name in channel)) throw invalidThis();
     return channel;
   }
+  // What another thread said is heard at once: before what that thread does next, such as its end.
+  static hear(name, value) {
+    for (const channel of [...open]) if (channel.#name === name) { channel.#ports?.port1.postMessage(value); channel.#deliver(); }
+  }
+  #deliver() { if (this.#ports) __portDeliver(__portEndpoint(this.#ports.port2).id); }
   static receiver(value) { return value !== null && typeof value === 'object' && #name in value ? value.#ports?.port2 : value; }
   [__kInspect](depth, options) {
     const channel = BroadcastChannel.#of(this);
@@ -38,13 +44,16 @@ class BroadcastChannel extends __NodeEventTarget {
     if (arguments.length === 0) throw missing('message');
     if (!channel.#ports) throw new DOMException('BroadcastChannel is closed.', 'InvalidStateError');
     const sent = globalThis.__ttStructuredClone(message, [], []);
+    __broadcastPass('broadcast', [channel.#name, sent]);
     for (const other of [...open]) if (other !== channel && other.#name === channel.#name) other.#ports.port1.postMessage(sent);
   }
   ref() { BroadcastChannel.#of(this).#ports?.port2.ref(); return this; }
   unref() { BroadcastChannel.#of(this).#ports?.port2.unref(); return this; }
 }
-const { receiver } = BroadcastChannel;
+const { hear, receiver } = BroadcastChannel;
+delete BroadcastChannel.hear;
 delete BroadcastChannel.receiver;
+__broadcast.deliver = hear;
 for (const name of ['name', 'close', 'postMessage']) Object.defineProperty(BroadcastChannel.prototype, name, { enumerable: true });
 __defineEventHandler(BroadcastChannel.prototype, 'message');
 __defineEventHandler(BroadcastChannel.prototype, 'messageerror');

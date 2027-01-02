@@ -2835,10 +2835,10 @@ const __fs = {
   },
   realpathSync: __realpathSync,
   readFileSync: __readFile,
-  writeFileSync: (p, data, options) => __writeFile(p, data, false, options),
+  writeFileSync: (p, data, options) => __writeFileSync(p, data, options),
   // a real append (O_APPEND on the Rust side), not read + rewrite: parallel workers appending to
   // one file would otherwise overwrite each other's lines.
-  appendFileSync: (p, data, options) => __writeFile(p, data, true, options),
+  appendFileSync: (p, data, options) => __appendFileSync(p, data, options),
   mkdirSync: __mkdir,
   mkdtempSync: __mkdtempSync,
   mkdtemp: __mkdtemp,
@@ -12716,6 +12716,7 @@ globalThis.__ttInstallWindowMembers = () => {
   __catchWindowErrors(w);
   __reportObserverErrors(w);
   __installPageAddress(w);
+  globalThis.__ttKeepHistory(w);
   __keepBlobUrls(w.URL);
   __takeNodeUrls(w.URL);
   const def = (name, fn) => {

@@ -2224,6 +2224,9 @@ fn set_file_env(scope: &mut v8::PinScope, file: &Path) {
             }),
         ),
     );
+    // Vitest's environment gives the global `jsdom`; Jest's does not
+    let jsdom = !jest && env.as_deref().map_or(web, |name| name == "jsdom");
+    run_js(scope, &format!("globalThis.__ttGiveJsdom({jsdom});"));
     if env.as_deref() == Some("edge-runtime") {
         run_js(scope, include_str!("runtime_edge.js"));
     }
@@ -4637,6 +4640,22 @@ fn reset_page_url(scope: &mut v8::PinScope, entry: &Path) -> Result<(), String> 
         );
     }
     Ok(())
+}
+
+/// native `__ttMoveDocument(url)`: moves the page to an http(s) address, with a new session history.
+/// Whether it could.
+fn native_move_document(
+    scope: &mut v8::PinScope,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
+    let url = args.get(0).to_rust_string_lossy(scope);
+    let moved = primary_document(scope).is_some_and(|document| {
+        turbo_dom_browser_env::host_internals::reset_primary_document_location(
+            scope, document, &url,
+        )
+    });
+    rv.set_bool(moved);
 }
 
 /// The DOM's jsdom-compatibility modes for the file's environment (independent of the media and
@@ -14111,6 +14130,7 @@ fn install_natives(scope: &mut v8::PinScope, global: v8::Local<v8::Object>) {
     crate::live_report::bind(scope, global);
     bind_fn(scope, global, "__ttProcessDlopen", native_process_dlopen);
     bind_fn(scope, global, "__ttCallSite", native_call_site);
+    bind_fn(scope, global, "__ttMoveDocument", native_move_document);
     bind_fn(
         scope,
         global,

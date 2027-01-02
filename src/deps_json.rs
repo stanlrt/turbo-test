@@ -323,6 +323,7 @@ const KNOWN: [&str; 150] = [
     "__ttHeapUsage",
     "__ttLegacyBindingsChanged",
     "__ttLoadBenchmarkEngine",
+    "__ttMoveDocument",
     "__ttPortCreate",
     "__ttPortDetach",
     "__ttPortDetached",

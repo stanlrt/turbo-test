@@ -8,7 +8,7 @@
 function __workerChannel(write) {
   const PART = 393216;
   const HEADER = 5;
-  const types = ['start', 'message', 'stdin', 'stdinEnd', 'load', 'ask', 'online', 'messageerror', 'error', 'unsendable', 'stdout', 'stderr', 'answer', 'exit'];
+  const types = ['start', 'message', 'stdin', 'stdinEnd', 'load', 'ask', 'online', 'messageerror', 'error', 'unsendable', 'stdout', 'stderr', 'answer', 'exit', 'broadcast', 'channel'];
   let queue = [];
   let first = 0;
   let offset = 0;

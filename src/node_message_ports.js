@@ -240,3 +240,24 @@ if (typeof globalThis.MessageChannel === 'undefined') {
   globalThis.MessageChannel = __NodeMessageChannel;
   globalThis.MessagePort = __NodeMessagePort;
 }
+// ---- BroadcastChannel between threads ----
+// A message goes to the channels of its name in every thread. Each thread of the test process, and each
+// process of a worker, gives it to its own channels (src/node_broadcast_channel.js) and passes it to the
+// ones next to it: its workers and its creator, but not the one that it came from. A process hears its
+// worker through channels of its own, so it is told the names that there are outside of it. A name that
+// only workers in different processes have is known to nobody, and nothing goes between those.
+const __broadcast = { names: new Set(), workers: new Set(), creator: __noop, deliver: __noop };
+__runtimeBackendResets.push(() => { __broadcast.names.clear(); __broadcast.workers.clear(); });
+function __broadcastPass(type, value, from) {
+  for (const state of __broadcast.workers) if (state !== from) __workerGive(state, type, value);
+  if (__broadcast.creator !== from) __broadcast.creator(type, value);
+}
+function __broadcastName(name, from) {
+  if (__broadcast.names.has(name)) return;
+  __broadcast.names.add(name);
+  __broadcastPass('channel', name, from);
+}
+function __broadcastHear([name, value], from) {
+  __broadcast.deliver(name, value);
+  __broadcastPass('broadcast', [name, value], from);
+}

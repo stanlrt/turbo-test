@@ -105,6 +105,6 @@ node:v8: getCppHeapStatistics promiseHooks queryObjects setHeapSnapshotNearHeapL
 node:vm: measureMemory
 node:vm.constants: DONT_CONTEXTIFY
 
-# Between threads: a worker is a Node process of its own here. For the same reason a BroadcastChannel
-# and navigator.locks, which are there, do not reach a worker.
+# Between threads: a worker is a Node process of its own here. For the same reason navigator.locks, which
+# is there, does not reach a worker.
 node:worker_threads: moveMessagePortToContext postMessageToThread

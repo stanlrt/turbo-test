@@ -419,6 +419,53 @@ function __ttDomNavigator(g, env) {
   Object.defineProperty(g, 'Navigator', { value: Navigator, writable: true, configurable: true });
 }
 
+// ---- the global `jsdom` of Vitest's jsdom environment ----
+// Vitest puts the JSDOM object there that holds the page. This one is for turbo-dom's page, with the
+// members that do not need jsdom itself.
+let __ttPageHistory; // the page's own history, whatever a test puts in its place
+globalThis.__ttKeepHistory = (w) => {
+  const { history } = w;
+  if (!history) return;
+  const { replaceState } = history;
+  const { get } = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(history), 'state');
+  __ttPageHistory = { state: () => get.call(history), replace: (state, url) => replaceState.call(history, state, '', url) };
+};
+const __ttJsdomLacks = (member) => new Error(`turbo-test: jsdom.${member} is not supported`);
+function __ttParseUrl(url) {
+  const parsed = typeof url === 'string' ? __nodeURL.parse(url) : null;
+  if (!parsed) throw new TypeError(`Could not parse "${url}" as a URL`);
+  return parsed;
+}
+// As jsdom: only the address of the current entry of the history changes, and no event tells it. A move
+// to another origin starts a new history here, with the state of the old one.
+function __ttMovePage({ href, origin }) {
+  const { state, replace } = __ttPageHistory, kept = state();
+  if (origin !== new __nodeURL(document.URL).origin) {
+    if (!globalThis.__ttMoveDocument(href)) throw new Error(`turbo-test: jsdom.reconfigure supports only http and https URLs, not "${href}"`);
+  }
+  replace(kept, href);
+}
+const __ttSerializeNode = (node) => (node.nodeType === 10 ? `<!DOCTYPE ${node.name}>` : node.nodeType === 8 ? `<!--${node.data}-->` : node.outerHTML);
+class __ttJSDOM {
+  get window() { return globalThis.window; }
+  get virtualConsole() { throw __ttJsdomLacks('virtualConsole'); }
+  get cookieJar() { throw __ttJsdomLacks('cookieJar'); }
+  serialize() { return Array.from(document.childNodes, __ttSerializeNode).join(''); }
+  nodeLocation() { throw new Error('Location information was not saved for this jsdom. Use includeNodeLocations during creation.'); }
+  getInternalVMContext() { throw __ttJsdomLacks('getInternalVMContext()'); }
+  reconfigure(settings) {
+    // (`windowTop` is for the `top` of jsdom's own window: that of the global stays the global in Vitest)
+    if ('url' in settings) __ttMovePage(__ttParseUrl(settings.url));
+  }
+}
+Object.defineProperty(__ttJSDOM, 'name', { value: 'JSDOM' });
+const __ttJsdom = new __ttJSDOM();
+// For each file: those of another environment do not have it.
+globalThis.__ttGiveJsdom = (given) => {
+  if (given) globalThis.jsdom = __ttJsdom;
+  else if (globalThis.jsdom === __ttJsdom) delete globalThis.jsdom;
+};
+
 // The runner moved the page to this file's address (src/page_url.rs). An object an earlier file put
 // at `location` has to follow: the page's own `location` already did.
 function __ttFollowPageUrl(g) {

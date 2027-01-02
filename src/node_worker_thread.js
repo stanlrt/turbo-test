@@ -130,6 +130,8 @@ function __threadSpawn(worker, state) {
 const __threadEvents = {
   online: (worker, state, limits) => { state.resourceLimits = { ...state.resourceLimits, ...limits }; worker.emit('online'); },
   message: (worker, state, value) => worker.emit('message', __threadCodecOf().decode(value)),
+  broadcast: (worker, state, value) => __broadcastHear(__threadCodecOf().decode(value), state),
+  channel: (worker, state, value) => __broadcastName(__threadCodecOf().decode(value), state),
   error: (worker, state, parts) => worker.emit('error', __workerError(parts)),
   stdout: (worker, state, text) => state.stdout.push(Buffer.from(text)),
   stderr: (worker, state, text) => state.stderr.push(Buffer.from(text)),
@@ -296,6 +298,8 @@ function __threadParentPort(stdin) {
   const record = __portEndpoint(port);
   const arrive = {
     message: (value, ports) => { record.queue.push({ data: __threadCodecOf().decode(value), ports }); __portSchedule(record); },
+    broadcast: (value) => __broadcastHear(__threadCodecOf().decode(value), __broadcast.creator),
+    channel: (value) => __broadcastName(__threadCodecOf().decode(value), __broadcast.creator),
     stdin: (bytes) => stdin.push(Buffer.from(bytes)),
     stdinEnd: () => stdin.push(null),
   };
@@ -346,7 +350,9 @@ function __threadImport(entry) {
 }
 globalThis.__ttWorkerStart = () => {
   const start = __threadCodecOf().decode(globalThis.__ttThreadTake(0)[1]);
-  const { options, threadId, environmentData } = start;
+  const { options, threadId, environmentData, channels } = start;
+  __broadcast.names = new Set(channels);
+  __broadcast.creator = (type, value) => __threadSend(0, type, new __ThreadPacked(value, []));
   const stdin = __threadProcess(start);
   __ttUncaughtSink = __threadUncaught;
   __threadPlainGlobals();

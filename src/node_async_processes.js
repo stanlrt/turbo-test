@@ -195,10 +195,12 @@ const __asyncChildEvents = {
   sendError: (child, event) => __asyncChildComplete(child, event.serial, __asyncChildError(event.error)),
 };
 class __AsyncChildProcess extends __EventEmitter {
-  constructor(record, request) {
-    super(); this._id = record.id; this.pid = record.pid || undefined;
-    this.spawnfile = request.file; this.spawnargs = [request.argv0 ?? request.file, ...request.args];
-    this.exitCode = null; this.signalCode = null; this.killed = false; this.connected = Boolean(request.ipc && record.pid);
+  constructor() {
+    super();
+    this.spawnfile = null; this.exitCode = null; this.signalCode = null; this.killed = false; this.connected = false;
+  }
+  _started(record, request) {
+    this._id = record.id; this.pid = record.pid || undefined; this.connected = Boolean(request.ipc && record.pid);
     this._callbacks = new Map(); this._refed = true;
     this._dispatch = __asyncChildCapture((event) => __asyncChildEvents[event.kind](this, event));
     __asyncChildStreams(this, request.stdio);
@@ -300,10 +302,47 @@ function __asyncChildNormalize(file, args, options) {
   __validateAbortSignal(original.signal, 'options.signal');
   return { file, args: __asyncChildArguments(args || []), options, original };
 }
-function __asyncChildStart(request) {
-  let record;
-  try { record = __asyncChildNative('spawn', request); } catch (error) { throw __asyncChildNotStarted(error); }
-  return new __AsyncChildProcess(record, request);
+// What node:diagnostics_channel tells of a child, as Node's ChildProcess: all of it before spawn() returns.
+const __childCreated = __dc.channel('child_process');
+const __childTracing = __dc.tracingChannel('child_process.spawn');
+const __childUntold = { created() {}, start() {}, end() {}, error() {} };
+const __childTold = (given) => ({
+  created(child) { __childCreated.publish({ process: child }); },
+  start(child, request) {
+    if (__childTracing.start.hasSubscribers) __childTracing.start.publish({ process: child, options: __childToldOptions(child, request, given) });
+  },
+  end(child) { __childTracing.end.publish({ process: child }); },
+  error(child, error) { __childTracing.error.publish({ process: child, error }); },
+});
+function __childToldStdio(mode, fd) {
+  if (mode === 'ipc') return { type: 'pipe', ipc: true };
+  if (typeof mode === 'number') return { type: 'fd', fd: mode };
+  return mode === 'inherit' ? { type: mode, fd } : { type: mode };
+}
+// The options as Node has them by then: a copy of the given ones with what it has worked out.
+function __childToldOptions(child, request, given) {
+  const envPairs = Object.entries(request.env).map(([name, value]) => `${name}=${value}`);
+  if (request.ipc) envPairs.push(`NODE_CHANNEL_FD=${request.stdio.indexOf('ipc')}`, `NODE_CHANNEL_SERIALIZATION_MODE=${request.serialization || 'json'}`);
+  return { __proto__: null, ...given, args: child.spawnargs, cwd: given.cwd == null ? given.cwd : request.cwd, detached: request.detached, envPairs, file: request.file,
+    windowsHide: Boolean(given.windowsHide), windowsVerbatimArguments: Boolean(given.windowsVerbatimArguments), stdio: request.stdio.map(__childToldStdio) };
+}
+function __asyncChildStart(request, told) {
+  const child = new __AsyncChildProcess();
+  told.created(child);
+  Object.assign(child, { spawnfile: request.file, spawnargs: [request.argv0 ?? request.file, ...request.args] });
+  told.start(child, request);
+  const record = __asyncChildRecord(child, request, told);
+  if (record.error) told.error(child, __asyncChildNotStarted(__asyncChildError(record.error))); else told.end(child);
+  child._started(record, request);
+  return child;
+}
+function __asyncChildRecord(child, request, told) {
+  try { return __asyncChildNative('spawn', request); }
+  catch (error) {
+    const failure = __asyncChildNotStarted(error);
+    told.error(child, failure);
+    throw failure;
+  }
 }
 // The system's errors that are not worth an event name neither the file nor its arguments.
 function __asyncChildNotStarted(error) {
@@ -317,12 +356,14 @@ function __asyncChildRequest(file, args, options) {
   request.cwd ||= process.cwd();
   return request;
 }
-function __spawnAsync(file, args, options) {
+function __spawnAsync(file, args, options) { return __asyncChildSpawn(file, args, options, __childTold); }
+// `tell` makes what is told of the child from the options; a child of the runtime's own is not told.
+function __asyncChildSpawn(file, args, options, tell) {
   const normalized = __asyncChildNormalize(file, args, options);
   const request = __asyncChildRequest(normalized.file, normalized.args, normalized.options);
   request.stdio = __asyncChildStdio(normalized.original); request.ipc = request.stdio.includes('ipc');
   request.detached = normalized.options.detached === true; request.serialization = normalized.options.serialization;
-  return __asyncChildFollow(__asyncChildStart(request), normalized.original.signal, normalized.original.killSignal);
+  return __asyncChildFollow(__asyncChildStart(request, tell(normalized.original)), normalized.original.signal, normalized.original.killSignal);
 }
 function __forkAsync(module, args, options) {
   const normalized = __asyncChildNormalize(module, args, options);
@@ -331,7 +372,7 @@ function __forkAsync(module, args, options) {
   const request = __asyncChildRequest(__processString(executable, 'execPath'), [...execArgs, normalized.file, ...normalized.args], { ...normalized.options, shell: false });
   request.ipc = true; request.stdio = __asyncChildStdio({ stdio: __asyncChildForkStdio(normalized.original) });
   request.detached = normalized.options.detached === true; request.serialization = normalized.options.serialization;
-  return __asyncChildFollow(__asyncChildStart(request), normalized.original.signal, normalized.original.killSignal);
+  return __asyncChildFollow(__asyncChildStart(request, __childTold({ ...normalized.original, shell: false })), normalized.original.signal, normalized.original.killSignal);
 }
 __childProcess.spawn = __spawnAsync;
 __childProcess.fork = __forkAsync;

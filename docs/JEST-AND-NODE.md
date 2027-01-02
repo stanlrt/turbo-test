@@ -392,8 +392,10 @@ transforms or mocks apply in it. Memory cannot cross a process, so sending a
 `SharedArrayBuffer`, a `MessagePort`, a `WebAssembly.Module`, a web stream, a `FileHandle`, a
 `BlockList`, a `SocketAddress` or an `X509Certificate` throws an error that names it, and so does
 `env: SHARE_ENV`; what a worker sends of these is reported by the `error` event. `KeyObject`,
-`CryptoKey`, `Blob`, `File` and `DOMException` arrive as what they are. A `BroadcastChannel` does
-not reach a worker, and one in a worker does not reach the test. `terminate()` ends a process that
+`CryptoKey`, `Blob`, `File` and `DOMException` arrive as what they are. A `BroadcastChannel` reaches
+the ones of its name in the test and in all its workers, except between workers in different processes
+when neither the test nor a worker on a thread of it has used the name; what cannot be sent to a worker
+cannot be broadcast while one runs. `navigator.locks` of a worker are separate. `terminate()` ends a process that
 has not stopped after 500 ms, as when the worker posts faster than the process can relay; the
 messages still inside it are lost. Inside the worker, `process.pid` is that process's. Invalid
 `execArgv` flags are reported by the `error` event, not by the constructor.

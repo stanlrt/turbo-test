@@ -63,7 +63,7 @@ const __fsFdResult = (key) => (result) => [result[key], result.buffer];
 function __fsInstallCallbacks() {
   const path = __fsPathArg, file = __fsFileArg;
   const forms = {
-    readFile: [__readFile, __cbValue, file], writeFile: [__fs.writeFileSync, __cbNone, file], appendFile: [__fs.appendFileSync, __cbNone, file],
+    readFile: [__readFile, __cbValue, file], writeFile: [(p, data, options) => __writeFile(p, data, false, options), __cbNone, file], appendFile: [(p, data, options) => __writeFile(p, data, true, options), __cbNone, file],
     mkdir: [__mkdir, __cbOptional, path], rm: [__rm, __cbNone, path], rmdir: [__fs.rmdirSync, __cbNone, path], unlink: [__fs.unlinkSync, __cbNone, path],
     stat: [__fs.statSync, __cbValue, path], lstat: [__fs.lstatSync, __cbValue, path], readdir: [__readdir, __cbValue, path],
     realpath: [__realpathSync, __cbValue, path], symlink: [__fs.symlinkSync, __cbNone, path], access: [__accessSync, __cbNone, path],

@@ -155,6 +155,34 @@ function __writeFlush(options) {
   if (options.flush === undefined || options.flush === null || typeof options.flush === 'boolean') return options.flush;
   throw __fsArgumentError('ERR_INVALID_ARG_TYPE', 'The "options.flush" property must be of type boolean.' + __usageReceived(options.flush));
 }
+// The public writeFileSync. Node writes a text that is said to be UTF-8 with one call of the system, and
+// all else through the functions of `fs`, where a test can have put its own.
+function __writeFileSync(p, data, options) {
+  const given = __fsGiven(options);
+  __fsCheckData(data);
+  const flush = __writeFlush(given);
+  const asked = options === given ? given.encoding : given.encoding ?? 'utf8';
+  if (typeof data === 'string' && (asked === 'utf8' || asked === 'utf-8')) return __writeText(p, data, given);
+  return __writeInPublic(p, __bytesOf(data, given.encoding), given, flush);
+}
+function __writeText(p, text, given) {
+  const append = given.flag === 'a';
+  return __writeFile(p, text, append, append ? { ...given, flag: undefined } : given);
+}
+function __writeInPublic(p, bytes, { flag, mode }, flush) {
+  const own = typeof p !== 'number';
+  const fd = own ? __fs.openSync(p, flag || 'w', mode) : p;
+  try {
+    for (let done = 0; done < bytes.byteLength;) done += __fs.writeSync(fd, bytes, done, bytes.byteLength - done);
+    if (flush) __fs.fsyncSync(fd);
+  } finally { if (own) __fs.closeSync(fd); }
+}
+function __appendFileSync(p, data, options) {
+  const given = __fsGiven(options);
+  const copy = options === given ? { ...given } : { encoding: 'utf8', mode: 0o666, flag: 'a', ...given };
+  if (!copy.flag || typeof p === 'number') copy.flag = 'a';
+  __fs.writeFileSync(p, data, copy);
+}
 function __writeThroughFd(p, data, append, options) {
   const flush = __writeFlush(options);
   const bytes = __bytesOf(data, options.encoding);
@@ -162,5 +190,5 @@ function __writeThroughFd(p, data, append, options) {
   try {
     __fdWriteAll(fd, bytes);
     if (flush) __fdOp('fsync', fd);
-  } finally { __fs.closeSync(fd); }
+  } finally { __fdOp('close', fd); }
 }

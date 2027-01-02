@@ -124,6 +124,12 @@ function __workerDecodeError(bytes) { return __workerError(__workerDecode(bytes)
 function __workerSend(state, type, bytes = Buffer.alloc(0)) {
   if (!state.stopping && !state.exited) state.channel.send(type, bytes);
 }
+// A value for the worker, wherever it runs.
+function __workerGive(state, type, value, transfer = []) {
+  // a thread that has ended drops the message itself, and the ports in it close
+  if (state.child.stop) state.channel.send(type, new __ThreadPacked(value, Array.from(transfer)));
+  else __workerSend(state, type, __workerEncode(value, transfer));
+}
 function __workerReceive(worker, state, part) {
   for (const [type, bytes] of state.channel.receive(part)) {
     if (state.exited) return;
@@ -141,6 +147,7 @@ function __workerMessage(worker, bytes) {
 const __workerEvents = {
   online: (worker, state, bytes) => { state.resourceLimits = __workerDecode(bytes); worker.emit('online'); },
   message: (worker, state, bytes) => __workerMessage(worker, bytes),
+  broadcast: (worker, state, bytes) => __broadcastHear(__workerCodecOf().decode(bytes), state),
   messageerror: (worker, state, bytes) => worker.emit('messageerror', __workerDecodeError(bytes)),
   error: (worker, state, bytes) => worker.emit('error', __workerDecodeError(bytes)),
   unsendable: (worker, state, bytes) => { const { name, message } = __workerDecode(bytes); worker.emit('error', name ? __workerUnsendable(name) : new Error(message)); },
@@ -154,6 +161,7 @@ function __workerExit(worker, state, code) {
   if (state.exited) return;
   Object.assign(state, { exited: true, threadId: -1, threadName: null, resourceLimits: {} });
   state.channel.clear();
+  __broadcast.workers.delete(state);
   __realTimers.clearTimeout(state.deadline);
   // the process ends by itself; it holds nothing open meanwhile
   state.child.unref();
@@ -176,7 +184,7 @@ function __workerSpawn(worker, state) {
   const node = globalThis.__ttNodeExecutable;
   if (!node) throw __workerUnsupported('running without Node', 'no Node executable was found; set TURBO_NODE_EXECUTABLE');
   // The program goes through stdin: with `-e` it would show in the worker's process.execArgv.
-  const child = __spawnAsync(node, [...process.execArgv, '-'], { stdio: ['pipe', 'pipe', 'pipe', 'ipc'] });
+  const child = __asyncChildSpawn(node, [...process.execArgv, '-'], { stdio: ['pipe', 'pipe', 'pipe', 'ipc'] }, () => __childUntold);
   state.child = child;
   state.channel = __workerChannel((message, done) => __asyncChildWrite(child, 'send', { message }, done));
   child.stdin.on('error', () => {});
@@ -262,21 +270,18 @@ class __NodeWorker extends __EventEmitter {
     const entry = __workerEntry(filename, options);
     const real = __workerOptions(options);
     if ('workerData' in options) real.workerData = options.workerData;
-    const start = { ...entry, threadId: __workerCount + 1, environmentData: [...__envData], options: real };
+    const start = { ...entry, threadId: __workerCount + 1, environmentData: [...__envData], channels: [...__broadcast.names], options: real };
     const [encoded, spawn] = __workerPlace(start, options.transferList || []);
     const state = __workerState(options);
     spawn(this, state);
     __workerStates.set(this, state);
+    __broadcast.workers.add(state);
     __workerSend(state, 'start', encoded);
     if (options.stdin) state.stdin = __workerInput(state);
     this.performance = { eventLoopUtilization: (later, earlier) => __workerLoad(state, later, earlier) };
   }
   postMessage(value, options) {
-    const state = __workerStates.get(this);
-    const transfer = __portTransferOptions(options);
-    // a thread that has ended drops the message itself, and the ports in it close
-    if (state.child.stop) state.channel.send('message', new __ThreadPacked(value, Array.from(transfer)));
-    else __workerSend(state, 'message', __workerEncode(value, transfer));
+    __workerGive(__workerStates.get(this), 'message', value, __portTransferOptions(options));
   }
   terminate() {
     const state = __workerStates.get(this);

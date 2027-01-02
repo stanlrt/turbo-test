@@ -74,8 +74,14 @@ All notable changes to `@miaskiewicz/turbo-test`. Format based on
   `showHidden` also prints the stack and message of an error, the getters of a class, the facts of a typed array and
   the entries of a `WeakMap` or `WeakSet`.
 - `captureRejections` of `EventEmitter`, streams and servers.
-- `BroadcastChannel` and `navigator.locks` within one test file. They do not reach a `Worker`, which is a Node
-  process of its own here: a message to its channel is lost, and its locks are separate.
+- `BroadcastChannel` within a test file and between it and its `Worker`s, in both directions. Only workers in different
+  processes that share a name nobody else has do not hear each other. `navigator.locks` within one test file: a `Worker`
+  has its own.
+- `child_process` tells `node:diagnostics_channel` of its children, as Node 24: `child_process` for each `ChildProcess`, and
+  `tracing:child_process.spawn:start`, `:end` and `:error` for `spawn`, `exec`, `execFile` and `fork`. Code that follows
+  the children of a program through them, such as a tracer, saw none.
+- With environment `jsdom`, the global `jsdom` that Vitest gives: `reconfigure({ url })` moves the page to another address,
+  and `window`, `serialize()` and `nodeLocation()` work. `cookieJar`, `virtualConsole` and `getInternalVMContext()` throw.
 - `URLPattern`, `WebAssembly.compileStreaming`
   and `instantiateStreaming`, the constants and packed settings of `node:http2`, `tls.getCiphers`,
   `tls.SecureContext`, `TLSSocket.getX509Certificate`, `Symbol.asyncDispose` of servers and
@@ -83,6 +89,12 @@ All notable changes to `@miaskiewicz/turbo-test`. Format based on
 
 ### Fixed
 
+- `fs.writeFileSync` with `flush`, bytes, or options without an `encoding` calls `openSync`, `writeSync`, `fsyncSync` and
+  `closeSync` of `node:fs`, and `fs.appendFileSync` calls `writeFileSync`, as in Node. A test that had replaced one of them
+  to watch the writes, or to let one fail, saw nothing.
+- All `requestAnimationFrame` callbacks that wait run in the same frame, as in jsdom and in browsers. Each had a timer of
+  its own, so one that was asked for while another waited came up to 16 ms too late. What a callback throws is an `error`
+  event of the window.
 - `TURBO_JOS_RUN` counts Vite application code as it runs. Reused workers report each test file
   separately, including calls through closures retained across a module reset. The runner keeps the
   original source maps and stack locations. See [J-OS coverage](docs/JOS-COVERAGE.md).

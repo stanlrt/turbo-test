@@ -954,14 +954,12 @@ impl Table {
             Err(error) if !is_event(&error) => Err(io_failure(error)),
             Err(error) => {
                 let code = -error.raw_os_error().unwrap_or(1);
-                self.pending.push(event(
-                    id,
-                    "error",
-                    json!({"error":error_value(&io_failure(error))}),
-                ));
+                let error = error_value(&io_failure(error));
+                self.pending
+                    .push(event(id, "error", json!({"error":&error})));
                 self.pending
                     .push(event(id, "close", json!({"code":code,"signal":null})));
-                Ok(json!({"id":id,"pid":null}))
+                Ok(json!({"id":id,"pid":null,"error":error}))
             }
         }
     }

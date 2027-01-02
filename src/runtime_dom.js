@@ -261,16 +261,53 @@ if (typeof globalThis.requestAnimationFrame === 'undefined') {
     }
     return frameClock();
   };
+  const frameFaked = () => __loop.fake && __loop.faked.has('setTimeout');
   const frameDelay = () => {
-    if (!__loop.fake || !__loop.faked.has('setTimeout')) return 16;
+    if (!frameFaked()) return 16;
     const since = __loop.systemTime + __loop.fnow - __loop.epoch0;
     return 16 - (((since % 16) + 16) % 16);
   };
+  // All callbacks that wait run in one frame, as in browsers and jsdom: one that is asked for late comes
+  // with the first. What a callback asks for is for the frame after.
+  const frames = new Set();
+  let lastHandle = 0;
+  let nextFrame = null;
+  // (a clock that went, `vi.clearAllTimers()` and the end of a file can take the timer of a frame)
+  const frameComes = ({ timer }) => (frameFaked() ? __loop.fmacro.some(({ id }) => id === timer) : __loop.macro.withId(timer)?.gen === __loop.gen);
+  const runFrame = (frame) => {
+    if (nextFrame === frame) nextFrame = null;
+    const now = frameTimestamp();
+    for (const [handle, run] of frame.callbacks) { frame.callbacks.delete(handle); run(now); }
+    frames.delete(frame);
+  };
+  const openFrame = () => {
+    for (const frame of frames) if (frame.gen !== __loop.gen) frames.delete(frame);
+    nextFrame = { callbacks: new Map(), gen: __loop.gen, timer: undefined };
+    frames.add(nextFrame);
+  };
+  const armFrame = (frame) => {
+    if (frame.timer === undefined) frame.timer = Number(globalThis.setTimeout(() => runFrame(frame), frameDelay()));
+  };
+  const closeFrame = (frame) => {
+    globalThis.clearTimeout(frame.timer);
+    frames.delete(frame);
+    if (nextFrame === frame) nextFrame = null;
+  };
+  // an error is the window's, and does not hold up the other callbacks
+  const frameCallback = (cb) => __captureAsyncContext((now) => {
+    try { frameApply(cb, globalThis, [now]); } catch (error) { globalThis.reportError(error); }
+  });
   globalThis.requestAnimationFrame = (cb) => {
     if (typeof cb !== 'function') throw new FrameTypeError('The callback must be a function');
-    return Number(globalThis.setTimeout(() => frameApply(cb, globalThis, [frameTimestamp()]), frameDelay()));
+    if (!nextFrame || !frameComes(nextFrame)) openFrame();
+    const handle = ++lastHandle;
+    nextFrame.callbacks.set(handle, frameCallback(cb));
+    armFrame(nextFrame);
+    return handle;
   };
-  globalThis.cancelAnimationFrame = (id) => globalThis.clearTimeout(id);
+  globalThis.cancelAnimationFrame = (handle) => {
+    for (const frame of frames) if (frame.callbacks.delete(Number(handle)) && !frame.callbacks.size) closeFrame(frame);
+  };
 }
 
 // The global `CSS` namespace of a DOM environment (CSSOM `CSS.escape`, CSS Conditional

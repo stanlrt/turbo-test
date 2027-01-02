@@ -2,7 +2,7 @@
 // its source to `node -`). It creates the real Worker and relays its events. It must not use
 // anything from outside this function but its arguments (src/node_worker_shared.js).
 function __workerChildMain(openChannel, openValues) {
-  const { Worker, setEnvironmentData } = require('node:worker_threads');
+  const { BroadcastChannel, Worker, setEnvironmentData } = require('node:worker_threads');
   const crypto = require('node:crypto');
   const v8 = require('node:v8');
   const { finished } = require('node:stream');
@@ -81,10 +81,21 @@ function __workerChildMain(openChannel, openValues) {
     const parts = describe(error);
     try { return serialize(parts); } catch { return serialize({ ...parts, value: String(error), cause: undefined }); }
   }
-  function postMessage(value) {
+  function postValue(type, value) {
     let bytes;
     try { bytes = values.encode(value); } catch (error) { bytes = Promise.reject(error); }
-    post('message', bytes);
+    post(type, bytes);
+  }
+  // The channel of this thread that stands for all of a name outside of this process.
+  const relays = new Map();
+  function relayOf(name) {
+    if (!relays.has(name)) {
+      const relay = new BroadcastChannel(name);
+      relay.onmessage = ({ data }) => postValue('broadcast', [name, data]);
+      relay.unref();
+      relays.set(name, relay);
+    }
+    return relays.get(name);
   }
   function relayOutput(type, stream) {
     stream.on('data', (chunk) => post(type, Buffer.from(chunk)));
@@ -103,14 +114,15 @@ function __workerChildMain(openChannel, openValues) {
       try { new Worker('', { eval: true, workerData: () => {} }); } catch { /* a function cannot be cloned */ }
     }
   }
-  function start({ threadId, environmentData, file, url, options }) {
+  function start({ threadId, environmentData, channels, file, url, options }) {
     for (const [key, value] of environmentData) setEnvironmentData(key, value);
+    channels.forEach(relayOf);
     skipThreadIds(threadId - 1);
     try { worker = new Worker(url ? new URL(url) : file, { ...options, stdout: true, stderr: true }); }
     catch (error) { post('error', encodeError(error)); leave(STOPPED); return; }
     const output = [relayOutput('stdout', worker.stdout), relayOutput('stderr', worker.stderr)];
     worker.on('online', () => post('online', serialize(worker.resourceLimits)));
-    worker.on('message', postMessage);
+    worker.on('message', (value) => postValue('message', value));
     worker.on('messageerror', (error) => post('messageerror', encodeError(error)));
     worker.on('error', (error) => post('error', encodeError(error)));
     worker.on('exit', (code) => Promise.all(output).then(() => leave(code)));
@@ -123,6 +135,8 @@ function __workerChildMain(openChannel, openValues) {
   const requests = {
     start: (bytes) => start(values.decode(bytes)),
     message: (bytes) => worker.postMessage(values.decode(bytes)),
+    broadcast: (bytes) => { const [name, value] = values.decode(bytes); relayOf(name).postMessage(value); },
+    channel: (bytes) => relayOf(values.decode(bytes)),
     stdin: (bytes) => worker.stdin.write(bytes),
     stdinEnd: () => worker.stdin.end(),
     load: () => { postLoad(); loadTimer = setInterval(postLoad, 100); },
