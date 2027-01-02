@@ -18,8 +18,12 @@ it('both have one page', () => {
   document.body.innerHTML = '<p style="color: red">text</p>';
   expect(page.getComputedStyle(document.querySelector('p')).color).toBe(getComputedStyle(document.querySelector('p')).color);
   document.body.innerHTML = '';
-  jsdom.reconfigure({ url: 'https://moved.example/there?now' });
-  expect([location.href, page.location.href, page.origin, page.document.URL]).toEqual(['https://moved.example/there?now', 'https://moved.example/there?now', 'https://moved.example', 'https://moved.example/there?now']);
+  const { origin: first } = window;
+  const url = 'https://moved.example/there?now';
+  jsdom.reconfigure({ url });
+  expect([location.href, page.location.href, page.document.URL, location.origin]).toEqual([url, url, url, 'https://moved.example']);
+  // (jsdom keeps the one that the window had at first)
+  expect([origin, page.origin]).toEqual([first, first]);
 });
 
 it('the window does not have what is Node\'s or the test framework\'s', () => {

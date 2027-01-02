@@ -12670,7 +12670,7 @@ function __installPageAddress(w) {
   const { URL: PageURL } = globalThis; // a test may put its own there
   if (!('origin' in w)) {
     Object.defineProperty(w, 'origin', {
-      get() { return new PageURL(w.document.URL).origin; },
+      get() { return __ttFirstOrigin ?? new PageURL(w.document.URL).origin; },
       // [Replaceable]: assigning it makes a plain property
       set(value) { Object.defineProperty(w, 'origin', { value, writable: true, enumerable: true, configurable: true }); },
       enumerable: true,

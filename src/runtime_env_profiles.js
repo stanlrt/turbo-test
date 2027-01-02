@@ -530,12 +530,14 @@ function __ttParseUrl(url) {
   return parsed;
 }
 // As jsdom: only the address of the current entry of the history changes, and no event tells it. A move
-// to another origin starts a new history here, with the state of the old one.
+// to another origin starts a new history here, with the state of the old one. `window.origin` stays.
+let __ttFirstOrigin;
 function __ttMovePage({ href, origin }) {
-  const { state, replace } = __ttPageHistory, kept = state();
-  if (origin !== new __nodeURL(document.URL).origin) {
+  const { state, replace } = __ttPageHistory, kept = state(), from = new __nodeURL(document.URL).origin;
+  if (origin !== from) {
     if (!globalThis.__ttMoveDocument(href)) throw new Error(`turbo-test: jsdom.reconfigure supports only http and https URLs, not "${href}"`);
   }
+  __ttFirstOrigin ??= from;
   replace(kept, href);
 }
 const __ttSerializeNode = (node) => (node.nodeType === 10 ? `<!DOCTYPE ${node.name}>` : node.nodeType === 8 ? `<!--${node.data}-->` : node.outerHTML);
@@ -555,6 +557,7 @@ Object.defineProperty(__ttJSDOM, 'name', { value: 'JSDOM' });
 const __ttJsdom = new __ttJSDOM();
 // For each file: those of another environment do not have it.
 globalThis.__ttGiveJsdom = (given) => {
+  __ttFirstOrigin = undefined;
   if (given) globalThis.jsdom = __ttJsdom;
   else if (globalThis.jsdom === __ttJsdom) delete globalThis.jsdom;
 };
