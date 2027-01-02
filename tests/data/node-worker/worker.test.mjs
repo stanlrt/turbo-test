@@ -178,7 +178,9 @@ test('a burst over the IPC channel of a child process arrives complete, both way
   child.send('end');
   let count = 0, last;
   child.on('message', (value) => { count++; last = value; });
-  assert.deepEqual(await once(child, 'exit'), [0, null]);
+  // the last messages may come after 'exit', but not after 'disconnect'
+  const [exit] = await Promise.all([once(child, 'exit'), once(child, 'disconnect')]);
+  assert.deepEqual(exit, [0, null]);
   assert.deepEqual([count, last], [60_001, 60_000]);
 });
 
